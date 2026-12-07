@@ -402,96 +402,100 @@ class StampZApp:
             messagebox.showinfo("No Sets", "No coordinate sets found in database")
             return
         
-        dialog = Toplevel(self.root)
-        dialog.title("Load Template")
-        dialog.transient(self.root)
-        # Note: Not using grab_set on macOS to prevent dialog disappearing issues
-        import sys
-        if sys.platform != 'darwin':
-            dialog.grab_set()
+        # Bypass selection dialog when only one template is available
+        if len(all_sets) == 1:
+            selected_set = all_sets[0]
+        else:
+            dialog = Toplevel(self.root)
+            dialog.title("Load Template")
+            dialog.transient(self.root)
+            # Note: Not using grab_set on macOS to prevent dialog disappearing issues
+            import sys
+            if sys.platform != 'darwin':
+                dialog.grab_set()
+
+            # Center dialog relative to parent window (multi-monitor aware)
+            dialog.update_idletasks()
+            dialog_width = 400
+            dialog_height = 300
+            parent_x = self.root.winfo_x()
+            parent_y = self.root.winfo_y()
+            parent_width = self.root.winfo_width()
+            parent_height = self.root.winfo_height()
+            x = parent_x + (parent_width - dialog_width) // 2
+            y = parent_y + (parent_height - dialog_height) // 2
         
-        # Center dialog relative to parent window (multi-monitor aware)
-        dialog.update_idletasks()
-        dialog_width = 400
-        dialog_height = 300
-        parent_x = self.root.winfo_x()
-        parent_y = self.root.winfo_y()
-        parent_width = self.root.winfo_width()
-        parent_height = self.root.winfo_height()
-        x = parent_x + (parent_width - dialog_width) // 2
-        y = parent_y + (parent_height - dialog_height) // 2
+            dialog.geometry(f"{dialog_width}x{dialog_height}+{x}+{y}")
+            dialog.resizable(False, False)
+            dialog.focus_force()
         
-        dialog.geometry(f"{dialog_width}x{dialog_height}+{x}+{y}")
-        dialog.resizable(False, False)
-        dialog.focus_force()
+            Label(dialog, text="Select a coordinate set to load:", font=("Arial", 12)).pack(pady=10)
         
-        Label(dialog, text="Select a coordinate set to load:", font=("Arial", 12)).pack(pady=10)
+            listbox_frame = Frame(dialog)
+            listbox_frame.pack(fill="both", expand=True, padx=20)
         
-        listbox_frame = Frame(dialog)
-        listbox_frame.pack(fill="both", expand=True, padx=20)
+            listbox = Listbox(listbox_frame, font=("Arial", 14))
+            listbox.pack(side="left", fill="both", expand=True)
         
-        listbox = Listbox(listbox_frame, font=("Arial", 14))
-        listbox.pack(side="left", fill="both", expand=True)
+            scrollbar = Scrollbar(listbox_frame)
+            scrollbar.pack(side="right", fill="y")
+            listbox.config(yscrollcommand=scrollbar.set)
+            scrollbar.config(command=listbox.yview)
         
-        scrollbar = Scrollbar(listbox_frame)
-        scrollbar.pack(side="right", fill="y")
-        listbox.config(yscrollcommand=scrollbar.set)
-        scrollbar.config(command=listbox.yview)
+            for set_name in all_sets:
+                listbox.insert("end", set_name)
         
-        for set_name in all_sets:
-            listbox.insert("end", set_name)
+            # Check for default template preference and auto-select it
+            from utils.user_preferences import get_preferences_manager
+            prefs_manager = get_preferences_manager()
+            default_template = prefs_manager.get_default_template()
         
-        # Check for default template preference and auto-select it
-        from utils.user_preferences import get_preferences_manager
-        prefs_manager = get_preferences_manager()
-        default_template = prefs_manager.get_default_template()
+            selected_set = None
         
-        selected_set = None
-        
-        def on_load(event=None):
-            nonlocal selected_set
-            selection = listbox.curselection()
-            if not selection:
-                messagebox.showwarning("No Selection", "Please select a coordinate set to load")
-                return
+            def on_load(event=None):
+                nonlocal selected_set
+                selection = listbox.curselection()
+                if not selection:
+                    messagebox.showwarning("No Selection", "Please select a coordinate set to load")
+                    return
             
-            selected_set = all_sets[selection[0]]
-            dialog.quit()
-            dialog.destroy()
+                selected_set = all_sets[selection[0]]
+                dialog.quit()
+                dialog.destroy()
         
-        def on_cancel(event=None):
-            dialog.quit()
-            dialog.destroy()
+            def on_cancel(event=None):
+                dialog.quit()
+                dialog.destroy()
         
-        button_frame = Frame(dialog)
-        button_frame.pack(pady=10)
+            button_frame = Frame(dialog)
+            button_frame.pack(pady=10)
         
-        load_button = Button(button_frame, text="Load", command=on_load, width=10)
-        load_button.pack(side="left", padx=5)
-        cancel_button = Button(button_frame, text="Cancel", command=on_cancel, width=10)
-        cancel_button.pack(side="left", padx=5)
+            load_button = Button(button_frame, text="Load", command=on_load, width=10)
+            load_button.pack(side="left", padx=5)
+            cancel_button = Button(button_frame, text="Cancel", command=on_cancel, width=10)
+            cancel_button.pack(side="left", padx=5)
         
-        dialog.bind('<Return>', on_load)
-        dialog.bind('<Escape>', on_cancel)
+            dialog.bind('<Return>', on_load)
+            dialog.bind('<Escape>', on_cancel)
         
-        listbox.bind("<Double-Button-1>", on_load)
+            listbox.bind("<Double-Button-1>", on_load)
         
-        listbox.focus_set()
-        if listbox.size() > 0:
-            # Try to select the default template if it exists
-            if default_template and default_template in all_sets:
-                try:
-                    default_index = all_sets.index(default_template)
-                    listbox.selection_set(default_index)
-                    listbox.see(default_index)  # Scroll to show the selected item
-                except (ValueError, IndexError):
-                    # If default not found, fall back to first item
+            listbox.focus_set()
+            if listbox.size() > 0:
+                # Try to select the default template if it exists
+                if default_template and default_template in all_sets:
+                    try:
+                        default_index = all_sets.index(default_template)
+                        listbox.selection_set(default_index)
+                        listbox.see(default_index)  # Scroll to show the selected item
+                    except (ValueError, IndexError):
+                        # If default not found, fall back to first item
+                        listbox.selection_set(0)
+                else:
+                    # No default or not found, select first item
                     listbox.selection_set(0)
-            else:
-                # No default or not found, select first item
-                listbox.selection_set(0)
         
-        dialog.mainloop()
+            dialog.mainloop()
         
         if not selected_set:
             return
