@@ -506,14 +506,9 @@ class StampZApp:
             messagebox.showerror("Error", f"Failed to load coordinate set '{selected_set}'")
             return
         
-        # Clear existing markers
-        if hasattr(self.canvas, '_coord_markers'):
-            for marker in self.canvas._coord_markers:
-                self.canvas.delete(marker.get('tag', 'unknown_tag'))
-            self.canvas._coord_markers.clear()
-        else:
-            self.canvas._coord_markers = []
-        
+        # Clear visual markers and cached live measurements.
+        self.canvas.clear_coordinate_markers()
+
         # Load the coordinates as visual markers
         from utils.coordinate_db import SampleAreaType
         print(f"DEBUG: Loading {len(coordinates)} coordinates")
@@ -541,10 +536,15 @@ class StampZApp:
             tag = f"coord_marker_{len(self.canvas._coord_markers)}"
             marker['tag'] = tag
             
-            self.canvas._draw_coordinate_marker(marker)
-            
+            # Register every loaded marker with the live sampling model.
             self.canvas._coord_markers.append(marker)
-        
+            try:
+                self.canvas.live_model.upsert_sample(marker['index'], marker)
+            except Exception as e:
+                logger.exception("Live sampling failed for template marker %s", marker['index'])
+
+            self.canvas._draw_coordinate_marker(marker)
+
         self.control_panel.sample_set_name.set(selected_set)
         self.control_panel.update_sample_controls_from_coordinates(coordinates)
         
