@@ -123,6 +123,7 @@ class DatabaseViewer:
         self.current_sample_set = None
         self.measurements = []
         self.selected_items = set()
+        self._all_tree_items = []
         
         # Column visibility state - True means visible
         self.column_visibility = {
@@ -232,6 +233,10 @@ class DatabaseViewer:
         
         # New cross-DB management buttons (color-analysis only). Tracked
         # on self so _on_source_changed can enable/disable them.
+        self.edit_dataid_btn = ttk.Button(
+            bottom_row, text="Edit DataID…", command=self._edit_dataid
+        )
+        self.edit_dataid_btn.pack(side=tk.LEFT, padx=5)
         self.rename_btn = ttk.Button(bottom_row, text="Rename…", command=self._rename_database)
         self.rename_btn.pack(side=tk.LEFT, padx=5)
         self.move_btn = ttk.Button(bottom_row, text="Move…", command=self._move_measurement_set)
@@ -530,7 +535,7 @@ class DatabaseViewer:
                 self.sample_set_combo.set("")
                 self.current_sample_set = None
                 # Clear any existing data in the tree
-                self.tree.delete(*self.tree.get_children())
+                self._clear_tree_items()
                 if (
                     self.show_workspace_only
                     and workspace_active
@@ -603,7 +608,7 @@ class DatabaseViewer:
         # Rename / Move / Merge currently only support the color-analysis
         # schema; grey them out when the user is looking at color libraries.
         cross_db_state = "disabled" if is_color_libs else "normal"
-        for btn in (self.rename_btn, self.move_btn, self.merge_btn):
+        for btn in (self.edit_dataid_btn, self.rename_btn, self.move_btn, self.merge_btn):
             btn.configure(state=cross_db_state)
     
     def _on_sample_set_changed(self, event):
@@ -620,8 +625,10 @@ class DatabaseViewer:
         
         # Show all items if filter is empty
         if not filter_text:
-            for item in self.tree.get_children():
-                self.tree.reattach(item, '', 'end')
+            for item in self._all_tree_items:
+                if self.tree.exists(item):
+                    self.tree.reattach(item, '', 'end')
+            self._apply_sort()
             return
         
         # Map combo selection to column index
@@ -635,7 +642,9 @@ class DatabaseViewer:
         col_idx = field_map.get(filter_field, 1)  # Default to Image Name
         
         # Hide items that don't match filter
-        for item in self.tree.get_children():
+        for item in self._all_tree_items:
+            if not self.tree.exists(item):
+                continue
             value = str(self.tree.item(item)['values'][col_idx]).lower()
             if filter_text not in value:
                 self.tree.detach(item)
@@ -669,12 +678,29 @@ class DatabaseViewer:
         items = [(self.tree.item(item)['values'][col_idx], item) for item in self.tree.get_children()]
         
         # Sort items
-        items.sort(reverse=not ascending)
+        def sort_key(pair):
+            value = pair[0]
+            if sort_field in ("Set ID", "Point"):
+                try:
+                    return (0, int(value))
+                except (ValueError, TypeError):
+                    return (1, str(value).casefold())
+            return (0, str(value).casefold())
+
+        items.sort(key=sort_key, reverse=not ascending)
         
         # Rearrange items in the tree
         for idx, (_, item) in enumerate(items):
             self.tree.move(item, '', idx)
     
+    def _clear_tree_items(self):
+        """Delete both visible and detached rows before rebuilding."""
+        for item in self._all_tree_items:
+            if self.tree.exists(item):
+                self.tree.delete(item)
+        self._all_tree_items.clear()
+        self.selected_items.clear()
+
     def _refresh_data(self):
         """Refresh the treeview with current database data."""
         if not self.current_sample_set:
@@ -682,7 +708,7 @@ class DatabaseViewer:
         
         try:
             # Clear existing items
-            self.tree.delete(*self.tree.get_children())
+            self._clear_tree_items()
             
             # Get current directory
             current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -726,7 +752,9 @@ class DatabaseViewer:
                     ]
                     # Use measurement ID as the item ID for easier deletion
                     item_id = measurement.get('id', '')
-                    self.tree.insert('', 'end', iid=str(item_id), values=values)
+                    self._all_tree_items.append(
+                        self.tree.insert('', 'end', iid=str(item_id), values=values)
+                    )
                 
                 self.status_var.set(f"Loaded {len(self.measurements)} measurements from {self.current_sample_set}")
             
@@ -771,13 +799,17 @@ class DatabaseViewer:
                             "",  # No size
                             color[12] if color[12] else ""  # notes
                         ]
-                        self.tree.insert('', 'end', values=values)
+                        self._all_tree_items.append(self.tree.insert('', 'end', values=values))
                     
                     self.status_var.set(f"Loaded {len(colors)} colors from {self.current_sample_set}")
 
             # Successful DB Examine load is the sole trigger for recency.
             # An attempted load that raises must never become the preference.
             self._remember_opened_database()
+            if self.filter_var.get().strip():
+                self._apply_filter()
+            else:
+                self._apply_sort()
 
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load data: {str(e)}")
@@ -1467,6 +1499,168 @@ class DatabaseViewer:
         from gui.template_manager import TemplateManager
         TemplateManager(self.parent)
     
+    def _edit_dataid(self):
+        """Preview and rename complete selected measurement sets."""
+        if self.data_source.get() != "color_analysis":
+            return
+        from utils.dataid_editor import transform_dataid, rename_dataids
+
+        path = self._get_current_database_path()
+        # Use the cached records, not Tk's display values (numeric-looking
+        # DataIDs may otherwise be coerced to numbers and lose leading zeros).
+        selected = set(self.tree.selection()).intersection(self.tree.get_children())
+        sets = {}
+        for measurement in self.measurements:
+            if str(measurement.get("id")) in selected:
+                sets[int(measurement["set_id"])] = measurement["image_name"]
+        if not path or not sets:
+            messagebox.showinfo("Edit DataID", "Select one or more measurements first.",
+                                parent=self.dialog)
+            return
+
+        dialog = tk.Toplevel(self.dialog)
+        dialog.title("Edit DataID")
+        dialog.transient(self.dialog)
+        dialog.grab_set()
+        dialog.minsize(620, 370)
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(frame, text=f"{len(sets)} selected measurement set(s)").pack(anchor=tk.W)
+        ttk.Label(frame, text="All points in each set and matching individual/AVG sets will be renamed.",
+                  wraplength=590).pack(anchor=tk.W, pady=(3, 10))
+
+        mode = tk.StringVar(value="Rename" if len(sets) == 1 else "Replace text")
+        find = tk.StringVar()
+        replacement = tk.StringVar(value=next(iter(sets.values())) if len(sets) == 1 else "")
+        position = tk.StringVar(value="Anywhere")
+        controls = ttk.Frame(frame)
+        controls.pack(fill=tk.X)
+        controls.columnconfigure(1, weight=1)
+        ttk.Label(controls, text="Operation").grid(row=0, column=0, sticky=tk.W, pady=3)
+        modes = ["Replace text", "Remove text", "Add text"]
+        if len(sets) == 1:
+            modes.insert(0, "Rename")
+        ttk.Combobox(controls, textvariable=mode, values=modes,
+                     state="readonly").grid(row=0, column=1, sticky=tk.EW, pady=3)
+        find_label = ttk.Label(controls, text="Find")
+        find_label.grid(row=1, column=0, sticky=tk.W, pady=3)
+        find_entry = ttk.Entry(controls, textvariable=find)
+        find_entry.grid(row=1, column=1, sticky=tk.EW, pady=3)
+        replacement_label = ttk.Label(controls, text="Replace with")
+        replacement_label.grid(row=2, column=0, sticky=tk.W, pady=3)
+        replacement_entry = ttk.Entry(controls, textvariable=replacement)
+        replacement_entry.grid(row=2, column=1, sticky=tk.EW, pady=3)
+        position_label = ttk.Label(controls, text="Position")
+        position_label.grid(row=3, column=0, sticky=tk.W, pady=3)
+        position_combo = ttk.Combobox(controls, textvariable=position, state="readonly",
+                                      values=["Anywhere", "Beginning", "End"])
+        position_combo.grid(row=3, column=1, sticky=tk.EW, pady=3)
+
+        ttk.Label(frame, text="Preview (literal, case-sensitive text)").pack(anchor=tk.W, pady=(10, 3))
+        preview_frame = ttk.Frame(frame)
+        preview_frame.pack(fill=tk.BOTH, expand=True)
+        preview = ttk.Treeview(preview_frame, columns=("old", "new"),
+                               show="headings", height=8, selectmode="none")
+        for key, title in (("old", "Current DataID"), ("new", "Proposed DataID")):
+            preview.heading(key, text=title)
+            preview.column(key, width=285, minwidth=100)
+        scroll = ttk.Scrollbar(preview_frame, orient=tk.VERTICAL, command=preview.yview)
+        preview.configure(yscrollcommand=scroll.set)
+        preview.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status, wraplength=590).pack(anchor=tk.W, pady=5)
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill=tk.X)
+        changes = {}
+
+        def apply():
+            try:
+                count, rows, details = rename_dataids(path, changes, include_details=True)
+            except Exception as exc:
+                messagebox.showerror("DataID not changed", str(exc), parent=dialog)
+                return
+            if not count:
+                messagebox.showinfo("No DataID changed",
+                                    "No proposed changes were saved. Check the preview.",
+                                    parent=dialog)
+                return
+            dialog.destroy()
+            # Clear a potentially obsolete filter so renamed rows are visible.
+            self._clear_tree_items()
+            self.filter_var.set("")
+            self._refresh_data()
+            self.status_var.set(f"Renamed {count} set(s), {rows} measurement row(s)")
+            summary = "\n".join(
+                f"{name}: {entry['sets']} set(s), {entry['rows']} measurement row(s)"
+                for name, entry in details.items()
+            )
+            messagebox.showinfo(
+                "DataID updated",
+                f"Updated databases:\n\n{summary}\n\n"
+                f"Total: {count} set(s), {rows} measurement row(s).\n"
+                "Analytical values unchanged.",
+                parent=self.dialog,
+            )
+
+        apply_btn = ttk.Button(buttons, text="Apply Changes", command=apply)
+        apply_btn.pack(side=tk.RIGHT, padx=(5, 0))
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side=tk.RIGHT)
+
+        def update_preview(*_):
+            op = {"Rename": "rename", "Replace text": "replace",
+                  "Remove text": "remove", "Add text": "add"}[mode.get()]
+            find_state = "normal" if op in ("replace", "remove") else "disabled"
+            find_entry.configure(state=find_state)
+            replacement_entry.configure(state="disabled" if op == "remove" else "normal")
+            replacement_label.configure(text={"rename": "New DataID", "add": "Text to add"}.get(op, "Replace with"))
+            if op == "add":
+                position_combo.configure(values=["Beginning", "End"], state="readonly")
+                if position.get() == "Anywhere":
+                    position.set("End")
+                    return
+            else:
+                position_combo.configure(values=["Anywhere", "Beginning", "End"],
+                                         state="disabled" if op == "rename" else "readonly")
+            changes.clear()
+            preview.delete(*preview.get_children())
+            invalid = False
+            for set_id, old in sets.items():
+                new = transform_dataid(old, op, find.get(), replacement.get(), position.get().lower())
+                preview.insert("", "end", values=(old, new))
+                if new != old:
+                    changes[set_id] = (old, new)
+                    invalid |= not new.strip() or any(ord(c) < 32 or ord(c) == 127 for c in new)
+            all_names = [changes.get(sid, (old, old))[1] for sid, old in sets.items()]
+            duplicate = len(all_names) != len(set(all_names))
+            if invalid:
+                status.set("A proposed DataID is empty or contains invalid control characters.")
+            elif duplicate:
+                status.set("Two selected sets would have the same DataID.")
+            else:
+                status.set(f"{len(changes)} of {len(sets)} selected sets will change. "
+                           "Existing identifiers and previous ownership are checked before saving.")
+            apply_btn.configure(state="normal" if changes and not invalid and not duplicate else "disabled")
+
+        def mode_changed(*_):
+            # A new bulk operation should not inherit the initial single-ID
+            # rename text (which would otherwise be appended/replaced by accident).
+            replacement.set(next(iter(sets.values())) if mode.get() == "Rename" else "")
+            find.set("")
+            position.set("End" if mode.get() == "Add text" else "Anywhere")
+            update_preview()
+
+        mode.trace_add("write", mode_changed)
+        for var in (find, replacement, position):
+            var.trace_add("write", update_preview)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        update_preview()
+        if mode.get() == "Rename":
+            replacement_entry.focus_set()
+            replacement_entry.selection_range(0, tk.END)
+        else:
+            find_entry.focus_set()
+
     def _delete_selected(self):
         """Delete selected items from database."""
         if not self.selected_items:
