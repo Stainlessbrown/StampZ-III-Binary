@@ -135,6 +135,7 @@ def prepare_average_schema(conn, schema="avg"):
         "is_averaged": "BOOLEAN DEFAULT 1",
         "source_samples_count": "INTEGER",
         "source_sample_ids": "TEXT",
+        "sampled_pixel_count": "INTEGER",
     }
 
     existing = {

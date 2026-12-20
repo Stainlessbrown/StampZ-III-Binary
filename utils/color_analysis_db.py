@@ -455,8 +455,10 @@ class ColorAnalysisDB:
                 has_averaged_columns = all(col in columns for col in ['is_averaged', 'source_samples_count', 'source_sample_ids'])
                 
                 if has_averaged_columns:
+                    # Historical AVG databases may not have pixel totals.
+                    pixels_sql = "m.sampled_pixel_count" if "sampled_pixel_count" in columns else "NULL"
                     # Query with averaged columns (for averaged databases) - INCLUDE Plot_3D columns
-                    cursor = conn.execute("""
+                    cursor = conn.execute(f"""
                         SELECT 
                             m.id, m.set_id, s.image_name, m.measurement_date,
                             m.coordinate_point, m.x_position, m.y_position,
@@ -466,7 +468,8 @@ class ColorAnalysisDB:
                             m.notes, m.is_averaged, m.source_samples_count, m.source_sample_ids,
                             m.marker_preference, m.color_preference,
                             m.cluster_id, m.delta_e, m.centroid_x, m.centroid_y, m.centroid_z,
-                            m.sphere_color, m.sphere_radius, m.trendline_valid, m.data_source
+                            m.sphere_color, m.sphere_radius, m.trendline_valid, m.data_source,
+                            {pixels_sql}
                         FROM color_measurements m
                         JOIN measurement_sets s ON m.set_id = s.set_id
                         ORDER BY m.id
@@ -505,7 +508,8 @@ class ColorAnalysisDB:
                             'sphere_color': row[27] if len(row) > 27 and row[27] else '',
                             'sphere_radius': row[28] if len(row) > 28 and row[28] is not None else None,
                             'trendline_valid': bool(row[29]) if len(row) > 29 and row[29] is not None else True,
-                            'data_source': row[30] if len(row) > 30 and row[30] else 'stampz'
+                            'data_source': row[30] if len(row) > 30 and row[30] else 'stampz',
+                            'sampled_pixel_count': row[31]
                         })
                 else:
                     # Query without averaged columns (for main databases) - include all Plot_3D columns
@@ -1135,6 +1139,7 @@ class AveragedColorAnalysisDB(ColorAnalysisDB):
                     is_averaged BOOLEAN DEFAULT 1,
                     source_samples_count INTEGER,
                     source_sample_ids TEXT,
+                    sampled_pixel_count INTEGER,
                     FOREIGN KEY(set_id) REFERENCES measurement_sets(set_id)
                 )
             """)
@@ -1159,6 +1164,9 @@ class AveragedColorAnalysisDB(ColorAnalysisDB):
             except sqlite3.OperationalError:
                 pass  # Column already exists
             
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(color_measurements)")}
+            if "sampled_pixel_count" not in columns:
+                conn.execute("ALTER TABLE color_measurements ADD COLUMN sampled_pixel_count INTEGER")
             # Index for faster queries
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_set_point 
@@ -1240,20 +1248,22 @@ class AveragedColorAnalysisDB(ColorAnalysisDB):
                 print(f"DEBUG AveragedDB: Averaging sample parameters - types: {set(sample_types)}, sizes: {set(sample_sizes)}, anchors: {set(sample_anchors)}")
                 print(f"DEBUG AveragedDB: Result - type: {avg_sample_type}, size: {avg_sample_size}, anchor: {avg_sample_anchor}")
                 
+                from .audit_save_coordinator import _sampled_pixel_total
+                pixel_total = _sampled_pixel_total(source_measurements)
                 # Insert averaged measurement
                 conn.execute("""
                     INSERT INTO color_measurements (
                         set_id, coordinate_point, x_position, y_position,
                         l_value, a_value, b_value, rgb_r, rgb_g, rgb_b,
                         sample_type, sample_size, sample_anchor, notes,
-                        is_averaged, source_samples_count, source_sample_ids
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        is_averaged, source_samples_count, source_sample_ids, sampled_pixel_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     set_id, coordinate_point, avg_x, avg_y,
                     averaged_lab[0], averaged_lab[1], averaged_lab[2],
                     averaged_rgb[0], averaged_rgb[1], averaged_rgb[2],
                     avg_sample_type, avg_sample_size, avg_sample_anchor, avg_notes,
-                    1, len(source_measurements), source_ids
+                    1, len(source_measurements), source_ids, pixel_total
                 ))
                 
                 print(f"AveragedDB: Saved averaged measurement from {len(source_measurements)} samples for image '{image_name}'")

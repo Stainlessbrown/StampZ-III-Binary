@@ -124,6 +124,8 @@ class DatabaseViewer:
         self.measurements = []
         self.selected_items = set()
         self._all_tree_items = []
+        self._show_avg_pixels = False
+        self._ordinary_shape_visible = False
         
         # Column visibility state - True means visible
         self.column_visibility = {
@@ -717,6 +719,11 @@ class DatabaseViewer:
                 from utils.color_analysis_db import ColorAnalysisDB
                 db = ColorAnalysisDB(self.current_sample_set)
                 self.measurements = db.get_all_measurements()
+                avg_view = str(self.current_sample_set).upper().endswith("_AVG") or bool(
+                    self.measurements and all(m.get("is_averaged") or m.get("coordinate_point") == 999
+                                             for m in self.measurements)
+                )
+                self._set_average_pixels_column(avg_view)
                 
                 # Add to treeview
                 for measurement in self.measurements:
@@ -746,7 +753,8 @@ class DatabaseViewer:
                         f"{measurement.get('rgb_b', 0):.2f}",    # rgb_b column
                         f"{measurement.get('x_position', 0):.1f}", # x_pos column
                         f"{measurement.get('y_position', 0):.1f}", # y_pos column
-                        measurement.get('sample_type', ''),      # shape column
+                        (measurement.get('sampled_pixel_count') if measurement.get('sampled_pixel_count') is not None else '—')
+                        if self._show_avg_pixels else measurement.get('sample_type', ''),  # shape/pixels column
                         measurement.get('sample_size', ''),      # size column
                         measurement.get('notes', '')             # notes column
                     ]
@@ -759,6 +767,7 @@ class DatabaseViewer:
                 self.status_var.set(f"Loaded {len(self.measurements)} measurements from {self.current_sample_set}")
             
             else:  # color_libraries
+                self._set_average_pixels_column(False)
                 from utils.path_utils import get_color_libraries_dir
                 data_dir = get_color_libraries_dir()
                 
@@ -2885,6 +2894,20 @@ class DatabaseViewer:
             print(f"Error getting current database path: {e}")
             return None
     
+    def _set_average_pixels_column(self, enabled):
+        """Reuse the Shape column in AVG views without changing ordinary views."""
+        if enabled == self._show_avg_pixels:
+            return
+        if enabled:
+            self._ordinary_shape_visible = self.column_visibility["shape"]
+            self.column_visibility["shape"] = True
+        else:
+            self.column_visibility["shape"] = self._ordinary_shape_visible
+        self._show_avg_pixels = enabled
+        self.tree.heading("shape", text="Pixels" if enabled else "Shape")
+        self.tree.column("shape", width=85 if enabled else 40)
+        self._update_displayed_columns()
+
     def _update_displayed_columns(self):
         """Update the treeview to show/hide columns based on visibility settings."""
         # Build list of visible columns in order
@@ -2947,7 +2970,7 @@ class DatabaseViewer:
             "rgb_b": "B (Blue)",
             "x_pos": "X Position",
             "y_pos": "Y Position",
-            "shape": "Shape Type",
+            "shape": "Pixels" if self._show_avg_pixels else "Shape Type",
             "size": "Sample Size",
             "notes": "Notes"
         }
@@ -2981,7 +3004,7 @@ class DatabaseViewer:
         def reset_defaults():
             # Reset to default visibility
             for col in checkbox_vars.keys():
-                if col in ["l_value", "a_value", "b_value", "rgb_r", "rgb_g", "rgb_b", "image_name"]:
+                if col in ["l_value", "a_value", "b_value", "rgb_r", "rgb_g", "rgb_b", "image_name"] or (col == "shape" and self._show_avg_pixels):
                     checkbox_vars[col].set(True)
                 else:
                     checkbox_vars[col].set(False)

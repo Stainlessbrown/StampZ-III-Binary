@@ -64,6 +64,7 @@ class ColorAnalyzer:
         """
         self.db = CoordinateDB()
         self.print_type = print_type
+        self.last_sampling_pixel_count = None
 
     @staticmethod
     def calibrated_lab_to_rgb(lab):
@@ -372,6 +373,7 @@ class ColorAnalyzer:
         Returns:
             Tuple of (List of RGB tuples, RGB standard deviations, L*a*b* standard deviations), or (None, None, None) if sampling failed
         """
+        self.last_sampling_pixel_count = None
         try:
             # Get sample area boundaries
             if coord.sample_type == SampleAreaType.RECTANGLE:
@@ -523,6 +525,7 @@ class ColorAnalyzer:
         Returns:
             Tuple of (List of RGB tuples, RGB standard deviations, L*a*b* standard deviations)
         """
+        self.last_sampling_pixel_count = None
         left, top, right, bottom = bounds
         pixels = []
         # Prefer preserved 16-bit data when it matches the displayed image.
@@ -657,6 +660,7 @@ class ColorAnalyzer:
         avg_b = total_b / total_pixels if total_pixels > 0 else 128.0
         
         if not compute_stddev:
+            self.last_sampling_pixel_count = total_pixels
             return [(avg_r, avg_g, avg_b)], None, None
 
         # Calculate standard deviation for each RGB channel
@@ -705,6 +709,7 @@ class ColorAnalyzer:
         print(f"L*a*b* StdDev: ({std_l:.2f}, {std_a:.2f}, {std_b_lab:.2f})")
         
         # Return the average color with full decimal precision and standard deviations
+        self.last_sampling_pixel_count = total_pixels
         return [(avg_r, avg_g, avg_b)], rgb_stddev, lab_stddev
     
     def _calculate_average_color(self, pixels: List[Tuple[int, int, int]]) -> Tuple[float, float, float]:

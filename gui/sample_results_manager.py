@@ -437,6 +437,7 @@ class SampleResultsManager(tk.Frame):
                         # set inside the same DB (see _save_to_database).
                         sample_point = {
                             'rgb': avg_rgb,
+                            'sampled_pixel_count': analyzer.last_sampling_pixel_count,
                             'rgb_stddev': rgb_stddev,
                             'lab_stddev': lab_stddev,
                             'position': (x, y),
@@ -3072,6 +3073,7 @@ class SampleResultsManager(tk.Frame):
                 'x_position': sample['position'][0],
                 'y_position': sample['position'][1],
                 'sample_type': sample['type'],
+                'sampled_pixel_count': sample.get('sampled_pixel_count'),
                 'sample_width': sample['size'][0],
                 'sample_height': sample['size'][1],
                 'anchor': sample['anchor'],
@@ -3228,6 +3230,7 @@ class SampleResultsManager(tk.Frame):
                 "type": sample["type"],
                 "size": sample["size"],
                 "anchor": sample["anchor"],
+                "sampled_pixel_count": sample.get("sampled_pixel_count"),
                 "rgb_stddev": sample.get("rgb_stddev"),
                 "lab_stddev": sample.get("lab_stddev"),
             }

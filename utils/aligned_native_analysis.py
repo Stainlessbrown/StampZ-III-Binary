@@ -9,6 +9,7 @@ from utils.alignment_sampling import native_sample_indices_from_bounds
 def analyze_aligned_region(analyzer, image, bounds, sample_type, *, compute_stddev=True):
     """Return the existing StampZ sampling result format."""
 
+    analyzer.last_sampling_pixel_count = None
     record = image._stampz_alignment_record
     source = image._stampz_alignment_source_image
 
@@ -129,6 +130,7 @@ def analyze_aligned_region(analyzer, image, bounds, sample_type, *, compute_stdd
     if not compute_stddev:
         analyzer.last_sampling_bit_depth = 16 if use16 else 8
         analyzer.last_sampling_channels = source_array.shape[2]
+        analyzer.last_sampling_pixel_count = len(rgb)
         return [mean], None, None
 
     rgb_stddev = tuple(float(v) for v in rgb.std(axis=0))
@@ -143,6 +145,7 @@ def analyze_aligned_region(analyzer, image, bounds, sample_type, *, compute_stdd
     analyzer.last_sampling_bit_depth = 16 if use16 else 8
     analyzer.last_sampling_channels = source_array.shape[2]
 
+    analyzer.last_sampling_pixel_count = len(rgb)
     return [mean], rgb_stddev, lab_stddev
 
 

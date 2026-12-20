@@ -131,6 +131,14 @@ def allocate_shared_dataid(
         needs_paper=needs_paper,
     )
 
+def _sampled_pixel_total(samples):
+    """Sum known contributing pixel counts; never report a partial total."""
+    counts = [sample.get("sampled_pixel_count") for sample in samples]
+    if not counts or any(type(count) is not int or count <= 0 for count in counts):
+        return None
+    return sum(counts)
+
+
 def create_analytical_snapshot(
     ink_samples,
     ink_average,
@@ -185,6 +193,7 @@ def create_analytical_snapshot(
                 "type": sample["type"],
                 "size": tuple(sample["size"]),
                 "anchor": sample["anchor"],
+                "sampled_pixel_count": sample.get("sampled_pixel_count"),
                 "rgb_stddev": deepcopy(
                     sample.get("rgb_stddev")
                 ),
@@ -218,6 +227,10 @@ def create_analytical_snapshot(
 
     ink_avg = freeze_average(ink_average, "ink")
     paper_avg = freeze_average(paper_average, "paper")
+
+    for samples, average in ((ink, ink_avg), (paper, paper_avg)):
+        if average is not None:
+            average["sampled_pixel_count"] = _sampled_pixel_total(samples)
 
     if bool(ink) != bool(ink_avg):
         raise ValueError("Ink samples and average must agree")
@@ -374,6 +387,15 @@ def insert_audit_average(conn, set_id, average, samples, schema="avg"):
         next(iter(anchors)) if len(anchors) == 1 else "various"
     )
 
+    # Retain compatibility with callers inserting into the legacy main schema.
+    columns = {row[1] for row in conn.execute(
+        f"PRAGMA {schema}.table_info(color_measurements)"
+    )}
+    if "sampled_pixel_count" not in columns:
+        conn.execute(
+            f"ALTER TABLE {schema}.color_measurements ADD COLUMN sampled_pixel_count INTEGER"
+        )
+
     conn.execute(
         f"""
         INSERT INTO {schema}.color_measurements (
@@ -381,8 +403,8 @@ def insert_audit_average(conn, set_id, average, samples, schema="avg"):
             l_value, a_value, b_value,
             rgb_r, rgb_g, rgb_b,
             sample_type, sample_size, sample_anchor, notes,
-            is_averaged, source_samples_count, source_sample_ids
-        ) VALUES ({",".join(["?"] * 17)})
+            is_averaged, source_samples_count, source_sample_ids, sampled_pixel_count
+        ) VALUES ({",".join(["?"] * 18)})
         """,
         (
             set_id, 999, avg_x, avg_y,
@@ -390,7 +412,7 @@ def insert_audit_average(conn, set_id, average, samples, schema="avg"):
             rgb[0], rgb[1], rgb[2],
             sample_type, sample_size, sample_anchor,
             f"Audit {average['group']} average",
-            1, len(samples), marker_ids,
+            1, len(samples), marker_ids, _sampled_pixel_total(samples),
         ),
     )
 
