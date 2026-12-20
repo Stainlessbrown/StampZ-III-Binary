@@ -933,6 +933,11 @@ class SampleResultsManager(tk.Frame):
                 big=False,
                 with_buttons=False,
             )
+            if not enabled_ink:
+                ttk.Button(
+                    self.average_frame, text="Research CSV…",
+                    command=self._export_research_csv,
+                ).pack(anchor="w", padx=10, pady=4)
     
     def _render_average_section(self, samples, label, big=True, with_buttons=False):
         """Render one labelled average swatch + readout into ``self.average_frame``.
@@ -1240,6 +1245,11 @@ class SampleResultsManager(tk.Frame):
             command=lambda: self._save_to_database(avg_rgb, avg_lab, samples),
         )
         save_db_button.pack(fill=tk.X, pady=2)
+
+        ttk.Button(
+            buttons_frame, text="Research CSV…",
+            command=self._export_research_csv,
+        ).pack(fill=tk.X, pady=2)
         
         compare_button = ttk.Button(
             buttons_frame, text="Save comparison image…",
@@ -1272,6 +1282,124 @@ class SampleResultsManager(tk.Frame):
         )
         save_file_button.pack(fill=tk.X, pady=(14, 2))
     
+    def _export_research_csv(self):
+        """Export paired OFF/ON measurements without resampling or saving to DB."""
+        from utils.research_comparison import build_comparison_rows, write_comparison_csv
+
+        try:
+            if not self._aligned_analysis_valid:
+                raise ValueError("No complete Results analysis is available.")
+            if self._analysis_calibration is None:
+                raise ValueError(
+                    "Open Results with Standard calibration ON to export paired OFF and ON measurements."
+                )
+
+            snapshot = self._create_audit_snapshot()
+            dataid = self._audit_original_dataid()
+            rows = build_comparison_rows(snapshot, dataid)
+            target = self._choose_research_csv()
+            if target is None:
+                return
+            path, append, db_name = target
+            added, total = write_comparison_csv(path, rows, append=append)
+            self._remember_research_csv(path, db_name)
+            if added:
+                text = f"Added {added} rows. Collection now contains {total} rows."
+            else:
+                text = f"This exact analysis is already in the collection ({total} rows). No duplicate added."
+            messagebox.showinfo(
+                "Research CSV Saved",
+                f"{text}\n\n{path}\n\nNo measurement databases were changed.",
+                parent=self.winfo_toplevel(),
+            )
+        except Exception as error:
+            messagebox.showerror(
+                "Research CSV Error", str(error), parent=self.winfo_toplevel()
+            )
+
+    def _research_collection_context(self):
+        """Use the ordinary DB name only as a suggested research collection name."""
+        try:
+            from utils.user_preferences import get_preferences_manager
+            prefs = get_preferences_manager()
+            name = prefs.get("last_used_database", "") or prefs.get_default_database_name()
+        except Exception:
+            prefs = None
+            name = "StampZ"
+        return prefs, str(name or "StampZ")
+
+    def _choose_research_csv(self):
+        """Explicitly choose a collection; reuse the last confirmed destination."""
+        from tkinter import filedialog
+        import re
+
+        prefs, db_name = self._research_collection_context()
+        previous = getattr(self, "_last_research_csv", None)
+        if previous is None and prefs is not None:
+            try:
+                previous = (
+                    prefs.get("last_research_csv_path", ""),
+                    prefs.get("last_research_csv_database", ""),
+                )
+            except Exception:
+                previous = None
+
+        parent = self.winfo_toplevel()
+        initialdir = None
+        if previous and previous[0] and os.path.isfile(previous[0]):
+            initialdir = os.path.dirname(previous[0])
+            if previous[1] == db_name:
+                answer = messagebox.askyesnocancel(
+                    "Research Collection",
+                    f"Append to this collection?\n\n{previous[0]}\n\n"
+                    "Yes: append • No: choose a different collection • Cancel: return",
+                    parent=parent,
+                )
+                if answer is None:
+                    return None
+                if answer:
+                    return previous[0], True, db_name
+
+        append = messagebox.askyesnocancel(
+            "Research Collection",
+            "Append to an existing research CSV?\n\n"
+            "Yes: choose an existing CSV • No: create a new CSV • Cancel: return",
+            parent=parent,
+        )
+        if append is None:
+            return None
+
+        options = {
+            "parent": parent,
+            "filetypes": [("CSV files", "*.csv"), ("All files", "*.*")],
+        }
+        if initialdir:
+            options["initialdir"] = initialdir
+        if append:
+            path = filedialog.askopenfilename(
+                title="Choose research CSV to append to", **options
+            )
+        else:
+            name = re.sub(r"[^\w.-]+", "_", db_name).strip(".") or "StampZ"
+            path = filedialog.asksaveasfilename(
+                title="Create cumulative research CSV",
+                defaultextension=".csv",
+                initialfile=f"{name}_Research.csv",
+                **options,
+            )
+
+        return (path, append, db_name) if path else None
+
+    def _remember_research_csv(self, path, db_name):
+        self._last_research_csv = (path, db_name)
+        prefs, _ = self._research_collection_context()
+        if prefs is not None:
+            try:
+                prefs.set("last_research_csv_path", path)
+                prefs.set("last_research_csv_database", db_name)
+            except Exception as error:
+                print(f"Research CSV preference not saved: {error}")
+
     def _show_coverage_analysis(self, marker_avg_rgb=None, marker_avg_lab=None):
         """Run the coverage / effective-tone analyzer and show the result.
         
