@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 
-FIELDS = (
+LEGACY_FIELDS = (
     "DataID", "Group", "Sample", "Pixels",
     "R", "G", "B", "L*_OFF", "a*_OFF", "b*_OFF",
     "L*_ON", "a*_ON", "b*_ON",
@@ -22,6 +22,10 @@ FIELDS = (
     "Comparison profile", "Profile created", "Correction variant",
     "Reference set", "Sampling bit depth", "Analysis ID", "Analysis UTC",
 )
+
+FIELDS = LEGACY_FIELDS[:13] + (
+    "L*_PRED", "a*_PRED", "b*_PRED", "Predictive model", "Predictive status",
+) + LEGACY_FIELDS[13:]
 
 
 def _uncalibrated_lab(rgb_rows):
@@ -31,7 +35,7 @@ def _uncalibrated_lab(rgb_rows):
     return srgb_to_lab(rgb / 255.0)
 
 
-def build_comparison_rows(snapshot, dataid):
+def build_comparison_rows(snapshot, dataid, *, predictive_device=None):
     """Return marker rows and group-average rows with OFF/ON Lab side by side."""
     metadata = snapshot.get("metadata") or {}
     calibration = metadata.get("calibration") or {}
@@ -68,6 +72,11 @@ def build_comparison_rows(snapshot, dataid):
         for values in (rgb, off, on):
             if len(values) != 3 or not np.isfinite(values).all():
                 raise ValueError("Invalid comparative RGB or Lab measurement.")
+        from utils.research_predictive import predict_ink_lab
+        prediction, model_id, status = predict_ink_lab(
+            off, group, device=predictive_device
+        )
+        values = prediction if prediction is not None else (None, None, None)
         return {
             **common,
             "DataID": group_dataid,
@@ -77,6 +86,8 @@ def build_comparison_rows(snapshot, dataid):
             "R": rgb[0], "G": rgb[1], "B": rgb[2],
             "L*_OFF": off[0], "a*_OFF": off[1], "b*_OFF": off[2],
             "L*_ON": on[0], "a*_ON": on[1], "b*_ON": on[2],
+            "L*_PRED": values[0], "a*_PRED": values[1], "b*_PRED": values[2],
+            "Predictive model": model_id, "Predictive status": status,
             "X": position[0], "Y": position[1],
         }
 
@@ -139,7 +150,8 @@ def write_comparison_csv(path, rows, *, append=False):
         original_stat = target.stat()
         with target.open(newline="", encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
-            if tuple(reader.fieldnames or ()) != FIELDS:
+            headers = tuple(reader.fieldnames or ())
+            if headers not in (FIELDS, LEGACY_FIELDS):
                 raise ValueError(
                     "This CSV does not have the expected research columns. "
                     "Choose a compatible collection or create a new one."
@@ -148,6 +160,12 @@ def write_comparison_csv(path, rows, *, append=False):
         if any(None in row or any(v is None for v in row.values())
                or not row["Analysis ID"] for row in existing):
             raise ValueError("The existing research CSV contains incomplete rows.")
+        # Exact recognized baseline format only: retain every historical
+        # value and leave the new prediction columns unknown.
+        if headers == LEGACY_FIELDS:
+            for row in existing:
+                for field in FIELDS:
+                    row.setdefault(field, "")
 
         analyses = defaultdict(list)
         for row in existing:

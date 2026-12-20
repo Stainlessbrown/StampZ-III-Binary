@@ -1296,7 +1296,8 @@ class SampleResultsManager(tk.Frame):
 
             snapshot = self._create_audit_snapshot()
             dataid = self._audit_original_dataid()
-            rows = build_comparison_rows(snapshot, dataid)
+            device = self._research_predictive_device(snapshot)
+            rows = build_comparison_rows(snapshot, dataid, predictive_device=device)
             target = self._choose_research_csv()
             if target is None:
                 return
@@ -1316,6 +1317,60 @@ class SampleResultsManager(tk.Frame):
             messagebox.showerror(
                 "Research CSV Error", str(error), parent=self.winfo_toplevel()
             )
+
+    def _research_predictive_device(self, snapshot):
+        """Remember an explicitly confirmed device for a calibration profile."""
+        if not snapshot.get("ink_samples"):
+            return None
+
+        import json
+        from tkinter import simpledialog
+
+        calibration = snapshot["metadata"].get("calibration") or {}
+        name = calibration.get("profile_name") or ""
+        # Profile creation date and reference set distinguish same-name profiles.
+        key = json.dumps([name, str(calibration.get("created_date") or ""),
+                          str(calibration.get("reference_set") or "")])
+        prefs, _ = self._research_collection_context()
+        bindings = getattr(self, "_research_profile_devices", None)
+        if bindings is None:
+            try:
+                stored = prefs.get("research_profile_device_bindings", {}) if prefs else {}
+                bindings = dict(stored) if isinstance(stored, dict) else {}
+            except Exception:
+                bindings = {}
+            self._research_profile_devices = bindings
+        valid = ("V600", "R50", "NONE")
+        if bindings.get(key) in valid:
+            return bindings[key]
+
+        parent = self.winfo_toplevel()
+        while True:
+            answer = simpledialog.askstring(
+                "Research predictive device",
+                f'Which physical device was used for profile "{name}"?\n\n'
+                "Type V600, R50, or NONE (all other devices, including Canon LiDE300).\n"
+                "Cancel exports OFF/ON only without remembering a selection.",
+                parent=parent,
+            )
+            if answer is None:
+                return "NONE"
+            device = answer.strip().upper()
+            if device in valid:
+                break
+            messagebox.showinfo(
+                "Research predictive device",
+                "Please enter V600, R50, or NONE.",
+                parent=parent,
+            )
+
+        bindings[key] = device
+        if prefs is not None:
+            try:
+                prefs.set("research_profile_device_bindings", dict(bindings))
+            except Exception as error:
+                print(f"Research device association not saved: {error}")
+        return device
 
     def _research_collection_context(self):
         """Use the ordinary DB name only as a suggested research collection name."""
