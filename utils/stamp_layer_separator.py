@@ -2,20 +2,20 @@
 """
 Stamp Layer Separator for StampZ
 
-Separates a stamp image into distinct layers:
+Classifies a stamp image into spatial regions:
   1. Background (scanner lid / card behind stamp)
   2. Paper (unprinted substrate)
   3. Ink (printed design — engraved lines, solid areas)
   4. Cancellation (postmark — dark overprint)
 
-The ink layer can then be analyzed as a whole to produce a single
-aggregate L*a*b* measurement representing the stamp's perceived color.
+Region masks classify existing RGB pixels; they do not isolate physical ink
+from its substrate. Ink aggregate Lab describes the printed region only.
 
 Usage from StampZ:
     separator = StampLayerSeparator(pil_image)
     separator.set_background_color(r, g, b)          # from user click
     result = separator.separate()
-    ink_lab = result['ink_aggregate_lab']              # the "whole stamp" color
+    ink_lab = result.ink_aggregate_lab                # printed-region color
 """
 
 import numpy as np
@@ -60,9 +60,16 @@ class LayerResult:
         self.ink2_pixels: int = 0
         self.ink2_percentage: float = 0.0
 
+    @property
+    def stamp_mask(self) -> Optional[np.ndarray]:
+        """All eligible stamp pixels, independent of ink/paper classification."""
+        if self.background_mask is None or self.cancellation_mask is None:
+            return None
+        return ~(self.background_mask | self.cancellation_mask)
+
 
 class StampLayerSeparator:
-    """Separates a stamp image into background, paper, ink, and cancellation layers."""
+    """Classifies a stamp image into background, paper, ink, and cancellation regions."""
 
     def __init__(self, image: Image.Image):
         """
@@ -460,9 +467,7 @@ class StampLayerSeparator:
             'ink2': result.ink2_mask,
             'paper': result.paper_mask,
             'cancellation': result.cancellation_mask,
-            'stamp': (result.ink_mask | result.paper_mask) if
-                     result.ink_mask is not None and result.paper_mask is not None
-                     else None,
+            'stamp': result.stamp_mask,
         }
         mask = mask_map.get(layer)
         if mask is None:

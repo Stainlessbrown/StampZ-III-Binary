@@ -103,7 +103,7 @@ class LayerSeparatorDialog:
         self._current_step = 0     # 0-based
 
         self.root = tk.Toplevel(parent)
-        self.root.title("Image Separation")
+        self.root.title("Image Segmentation")
         # Open at the same size as the main StampZ window when possible
         try:
             w = app.root.winfo_width() if (app is not None and hasattr(app, 'root')) else 0
@@ -191,7 +191,7 @@ class LayerSeparatorDialog:
         f2 = ttk.Frame(top)
         r2 = ttk.Frame(f2)
         r2.pack(fill=tk.X)
-        ttk.Label(r2, text="Otsu separates ink from paper.").pack(side=tk.LEFT)
+        ttk.Label(r2, text="Classify printed ink and unprinted paper.").pack(side=tk.LEFT)
         ttk.Label(r2, text="Ink ΔE filter:").pack(side=tk.LEFT, padx=(10, 2))
         self.ink_delta_e_filter = tk.DoubleVar(value=10.0)
         ttk.Spinbox(r2, from_=0, to=30, increment=1,
@@ -214,8 +214,8 @@ class LayerSeparatorDialog:
         ttk.Label(r3a, text="View:").pack(side=tk.LEFT)
         for lbl, lay in [("Original", "original"), ("Ink 1", "ink"), ("Ink 2", "ink2"),
                          ("Paper", "paper"), ("Cancel", "cancellation"),
-                         ("Stamp", "stamp")]:
-            ttk.Button(r3a, text=lbl, width=7,
+                         ("Whole stamp", "stamp")]:
+            ttk.Button(r3a, text=lbl, width=12 if lay == "stamp" else 7,
                        command=lambda l=lay: self._show_layer(l)).pack(side=tk.LEFT, padx=2)
         r3b = ttk.Frame(f3)
         r3b.pack(fill=tk.X, pady=2)
@@ -228,7 +228,7 @@ class LayerSeparatorDialog:
         ttk.Checkbutton(r3b, text="Ink 2", variable=self._save_ink2).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(r3b, text="Paper", variable=self._save_paper).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(r3b, text="Cancel", variable=self._save_cancel).pack(side=tk.LEFT, padx=2)
-        ttk.Checkbutton(r3b, text="Stamp", variable=self._save_stamp).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(r3b, text="Whole stamp", variable=self._save_stamp).pack(side=tk.LEFT, padx=2)
         ttk.Button(r3b, text="Save...", command=self._save_layers).pack(side=tk.LEFT, padx=4)
         ttk.Button(r3b, text="Open in StampZ ▸", command=self._open_layer_in_stampz).pack(side=tk.LEFT, padx=4)
         ttk.Button(r3b, text="◂ Back", command=lambda: self._go_step(2)).pack(side=tk.LEFT, padx=4)
@@ -268,7 +268,7 @@ class LayerSeparatorDialog:
         # ── Status panel ──────────────────────────────────────────────
         rf = ttk.Frame(self.root)
         rf.pack(fill=tk.X, padx=8, pady=(0, 4))
-        self.results_label = ttk.Label(rf, text="Complete all steps, then Save Layers to analyze in Sample mode.",
+        self.results_label = ttk.Label(rf, text="Complete all steps, then Save regions to analyze in Sample mode.",
                                        font=("Arial", 10), foreground="gray")
         self.results_label.pack(anchor=tk.W, padx=8)
 
@@ -354,7 +354,7 @@ class LayerSeparatorDialog:
             "Click on the background area outside the stamp to sample its color.",
             "Adjust brightness/saturation to capture cancellation. Preview, then Lock.",
             "Click 'Separate' to auto-split remaining pixels into ink and paper.",
-            "View layers, save images, or compare ink color to your library.",
+            "View or save masked regions, or compare printed color to your library.",
         ]
         self.status_label.configure(text=messages[self._current_step])
 
@@ -690,7 +690,7 @@ class LayerSeparatorDialog:
 
         self._current_step = 3
         self._update_step_ui()
-        self._show_layer("ink")
+        self._show_layer("stamp")
 
     # ================================================================== #
     # Helpers
@@ -758,7 +758,7 @@ class LayerSeparatorDialog:
             return
         layer = getattr(self, '_current_layer_name', 'ink')
         if layer == 'original':
-            messagebox.showinfo("Select Layer", "Select a layer (Ink, Paper, etc.) to open.")
+            messagebox.showinfo("Select Region", "Select a masked region or Whole stamp to open.")
             return
         import tempfile
         base = self._get_image_basename()
@@ -766,9 +766,7 @@ class LayerSeparatorDialog:
                 'ink2': self._result.ink2_mask,
                 'paper': self._result.paper_mask,
                 'cancellation': self._result.cancellation_mask,
-                'stamp': (self._result.ink_mask | self._result.paper_mask)
-                         if self._result.ink_mask is not None and self._result.paper_mask is not None
-                         else None}.get(layer)
+                'stamp': self._result.stamp_mask}.get(layer)
         if mask is None:
             return
 
@@ -861,11 +859,11 @@ class LayerSeparatorDialog:
         two_color = r.ink2_mask is not None and r.ink2_pixels > 0
         if two_color:
             self.results_label.configure(
-                text=f"Separation: {r.ink_pixels:,} Ink 1 / {r.ink2_pixels:,} Ink 2 / {r.paper_pixels:,} paper. Save Layers to analyze."
+                text=f"Separation: {r.ink_pixels:,} Ink 1 / {r.ink2_pixels:,} Ink 2 / {r.paper_pixels:,} paper. Save regions to analyze."
             )
         else:
             self.results_label.configure(
-                text=f"Separation complete: {r.ink_pixels:,} ink / {r.paper_pixels:,} paper pixels. Save Layers to analyze."
+                text=f"Separation complete: {r.ink_pixels:,} ink / {r.paper_pixels:,} paper pixels. Save regions to analyze."
             )
         # Show color info panel
         self._color_info_frame.pack(fill=tk.X, padx=8, pady=(0, 8))
@@ -911,7 +909,7 @@ class LayerSeparatorDialog:
         if self._source_filename:
             initial_dir = os.path.dirname(self._source_filename)
         d = filedialog.askdirectory(
-            title="Save layer images", parent=self.root,
+            title="Save region images", parent=self.root,
             initialdir=initial_dir)
         if not d:
             return
@@ -923,7 +921,7 @@ class LayerSeparatorDialog:
         if self._save_cancel.get(): selected.append('cancellation')
         if self._save_stamp.get(): selected.append('stamp')
         if not selected:
-            messagebox.showinfo("Nothing Selected", "Check at least one layer to save.")
+            messagebox.showinfo("Nothing Selected", "Check at least one region to save.")
             return
         base = self._get_image_basename()
         use_16bit = self._16bit_source is not None
@@ -934,9 +932,7 @@ class LayerSeparatorDialog:
                     'ink2': self._result.ink2_mask,
                     'paper': self._result.paper_mask,
                     'cancellation': self._result.cancellation_mask,
-                    'stamp': (self._result.ink_mask | self._result.paper_mask)
-                             if self._result.ink_mask is not None and self._result.paper_mask is not None
-                             else None}.get(ln)
+                    'stamp': self._result.stamp_mask}.get(ln)
             if mask is not None:
                 if self._authenticated_alignment:
                     try:
@@ -998,7 +994,7 @@ class LayerSeparatorDialog:
                 saved_as.append(f"{ln}: 8-bit PNG")
         depth_note = "16-bit TIFF" if use_16bit else "8-bit PNG"
         messagebox.showinfo("Saved",
-            f"Layer images saved to:\n{d}\n\n"
+            f"Region images saved to:\n{d}\n\n"
             f"Format: {depth_note} (matches source image bit depth)")
 
     # ================================================================== #
@@ -1056,7 +1052,7 @@ class LayerSeparatorDialog:
             rm.current_file_path = "Layer Separator — Ink Aggregate"
             rm.current_image = self.original_image
             rm.sample_points = [sample_point]
-            rm.filename_label.config(text="Layer Separator — Ink Aggregate")
+            rm.filename_label.config(text="Image Segmentation — Printed Ink Aggregate")
             rm._display_sample_points()
             rm._update_average_display()
 
