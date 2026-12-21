@@ -161,6 +161,14 @@ class LayerSeparatorDialog:
         ttk.Button(r0, text="Reset", command=lambda: self._show_image(self.original_image)).pack(side=tk.LEFT, padx=2)
         ttk.Button(r0, text="Lock & Next ▸", command=self._lock_background).pack(side=tk.LEFT, padx=4)
         ttk.Button(r0, text="Skip (no BG)", command=self._skip_background).pack(side=tk.LEFT, padx=4)
+        r0b = ttk.Frame(f0)
+        r0b.pack(fill=tk.X, pady=(2, 0))
+        self.bg_exterior_only = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            r0b, text="Exterior-connected only (experimental)",
+            variable=self.bg_exterior_only
+        ).pack(side=tk.LEFT, padx=4)
+        ttk.Label(r0b, text="Protect isolated color matches inside the stamp.").pack(side=tk.LEFT)
         self._step_frames.append(f0)
 
         # Step 1: Cancellation (two rows)
@@ -455,6 +463,7 @@ class LayerSeparatorDialog:
     def _get_separator(self):
         from utils.stamp_layer_separator import StampLayerSeparator
         sep = StampLayerSeparator(self.original_image)
+        sep.background_exterior_only = self.bg_exterior_only.get()
         if self._bg_rgb:
             sep.set_background_color(*self._bg_rgb)
         sep.set_thresholds(
@@ -470,6 +479,9 @@ class LayerSeparatorDialog:
         sep = self._get_separator()
         mask = sep._mask_background()
         self._show_masked(mask, "background")
+        self.status_label.configure(
+            text=f"Background preview: {int(mask.sum()):,} of {mask.size:,} pixels."
+                 + (" No edge-connected matches." if self.bg_exterior_only.get() and not mask.any() else ""))
 
     def _skip_background(self):
         """Skip background removal for pre-cropped images with no background."""
@@ -486,7 +498,15 @@ class LayerSeparatorDialog:
             messagebox.showinfo("Sample First", "Click on the background area first.")
             return
         sep = self._get_separator()
-        self._bg_mask = sep._mask_background()
+        mask = sep._mask_background()
+        if self.bg_exterior_only.get() and not mask.any():
+            messagebox.showinfo(
+                "No Exterior Matches",
+                "No matching background pixels reach an image edge. "
+                "Adjust the threshold, disable exterior-only, or Skip if no background is present."
+            )
+            return
+        self._bg_mask = mask
         self._separator = sep
         n = int(np.sum(self._bg_mask))
         self._current_step = 1

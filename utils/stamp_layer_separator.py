@@ -24,6 +24,29 @@ from typing import Dict, Optional, Tuple
 from colorspacious import cspace_convert
 
 
+def exterior_connected_mask(candidate: np.ndarray) -> np.ndarray:
+    """Keep candidate pixels connected by four-neighbor paths to an image edge.
+
+    Interior color matches are protected unless connected to the exterior.
+    This is a conservative restriction, not a stamp-outline detector.
+    """
+    from scipy.ndimage import binary_propagation
+
+    candidate = np.asarray(candidate, dtype=bool)
+    if candidate.ndim != 2 or min(candidate.shape) == 0:
+        raise ValueError("Expected a nonempty 2D background candidate mask")
+
+    seeds = np.zeros_like(candidate)
+    seeds[0, :] = candidate[0, :]
+    seeds[-1, :] = candidate[-1, :]
+    seeds[:, 0] = candidate[:, 0]
+    seeds[:, -1] = candidate[:, -1]
+    four_neighbors = np.array([[0, 1, 0],
+                               [1, 1, 1],
+                               [0, 1, 0]], dtype=bool)
+    return binary_propagation(seeds, structure=four_neighbors, mask=candidate)
+
+
 class LayerResult:
     """Result of a layer separation."""
 
@@ -85,6 +108,7 @@ class StampLayerSeparator:
         self.cancellation_brightness_max = 60       # Max brightness for cancellation ink
         self.cancellation_saturation_max = 30       # Max saturation for cancellation ink
         self.ink_outlier_delta_e = 0.0              # ΔE filter for ink outliers (0 = off)
+        self.background_exterior_only = False   # optional spatial restriction
         self.num_ink_colors: int = 1               # set to 2 for bicolor stamps
 
     # ------------------------------------------------------------------ #
@@ -182,8 +206,10 @@ class StampLayerSeparator:
         diff = flat_lab - bg_lab
         delta_e = np.sqrt(np.sum(diff ** 2, axis=1))
 
-        mask = delta_e < self.background_delta_e_threshold
-        return mask.reshape(img_norm.shape[:2])
+        mask = (delta_e < self.background_delta_e_threshold).reshape(img_norm.shape[:2])
+        if self.background_exterior_only:
+            mask = exterior_connected_mask(mask)
+        return mask
 
     def _mask_cancellation(self, background_mask: np.ndarray) -> np.ndarray:
         """Identify cancellation (dark, low-saturation) pixels outside background.
