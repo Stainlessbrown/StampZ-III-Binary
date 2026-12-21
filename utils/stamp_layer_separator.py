@@ -94,11 +94,13 @@ class LayerResult:
 class StampLayerSeparator:
     """Classifies a stamp image into background, paper, ink, and cancellation regions."""
 
-    def __init__(self, image: Image.Image):
+    def __init__(self, image: Image.Image, pixel_provider=None):
         """
         Args:
             image: PIL Image (RGB mode)
         """
+        from utils.segmentation_analytics import source_region_rgb
+        self._region_pixels = pixel_provider or (lambda mask: source_region_rgb(image, mask))
         self._original = image.convert('RGB')
         self._arr = np.array(self._original, dtype=np.float32)
         self._bg_rgb: Optional[Tuple[float, float, float]] = None
@@ -360,67 +362,31 @@ class StampLayerSeparator:
         This catches cancel remnants and other noise that escaped the
         cancel mask without requiring brightness/saturation heuristics.
         """
-        # Ink aggregate
-        if result.ink_mask is not None and np.any(result.ink_mask):
-            ink_pixels = self._arr[result.ink_mask]  # shape (N, 3)
+        from utils.segmentation_analytics import standard_color
 
-            # ΔE-based outlier rejection (iterative)
-            if self.ink_outlier_delta_e > 0 and len(ink_pixels) > 20:
-                clean_ink = self._filter_ink_outliers(
-                    ink_pixels, self.ink_outlier_delta_e
-                )
-            else:
-                clean_ink = ink_pixels
-
-            if len(clean_ink) < 10:
-                clean_ink = ink_pixels  # fallback
-
-            raw_mean = tuple(np.mean(clean_ink, axis=0).tolist())
-            raw_median = tuple(np.median(clean_ink, axis=0).tolist())
-
-            # Apply scanner calibration if active (matches sample mode)
-            result.ink_aggregate_rgb = self._apply_calibration(raw_mean)
-            result.ink_median_rgb = self._apply_calibration(raw_median)
-
-            # Convert calibrated RGB to Lab
-            mean_norm = np.array(result.ink_aggregate_rgb) / 255.0
-            result.ink_aggregate_lab = tuple(
-                cspace_convert(mean_norm, 'sRGB1', 'CIELab').tolist()
-            )
-            median_norm = np.array(result.ink_median_rgb) / 255.0
-            result.ink_median_lab = tuple(
-                cspace_convert(median_norm, 'sRGB1', 'CIELab').tolist()
-            )
-
-            # Store how many pixels survived the filter
-            result.ink_filtered_pixels = len(clean_ink)
-            result.ink_rejected_pixels = len(ink_pixels) - len(clean_ink)
-
-        # Paper aggregate
-        if result.paper_mask is not None and np.any(result.paper_mask):
-            paper_pixels = self._arr[result.paper_mask]
-            raw_paper = tuple(np.mean(paper_pixels, axis=0).tolist())
-            result.paper_aggregate_rgb = self._apply_calibration(raw_paper)
-            mean_norm = np.array(result.paper_aggregate_rgb) / 255.0
-            result.paper_aggregate_lab = tuple(
-                cspace_convert(mean_norm, 'sRGB1', 'CIELab').tolist()
-            )
-
-        # Ink 2 aggregate (bicolor stamps)
-        if result.ink2_mask is not None and np.any(result.ink2_mask):
-            ink2_pixels = self._arr[result.ink2_mask]
-            raw_mean2 = tuple(np.mean(ink2_pixels, axis=0).tolist())
-            raw_median2 = tuple(np.median(ink2_pixels, axis=0).tolist())
-            result.ink2_aggregate_rgb = self._apply_calibration(raw_mean2)
-            result.ink2_median_rgb = self._apply_calibration(raw_median2)
-            mean2_norm = np.array(result.ink2_aggregate_rgb) / 255.0
-            result.ink2_aggregate_lab = tuple(
-                cspace_convert(mean2_norm, 'sRGB1', 'CIELab').tolist()
-            )
-            median2_norm = np.array(result.ink2_median_rgb) / 255.0
-            result.ink2_median_lab = tuple(
-                cspace_convert(median2_norm, 'sRGB1', 'CIELab').tolist()
-            )
+        for prefix, mask in (("ink", result.ink_mask),
+                             ("paper", result.paper_mask),
+                             ("ink2", result.ink2_mask)):
+            if mask is None or not np.any(mask):
+                continue
+            pixels = self._region_pixels(mask)
+            if not len(pixels):
+                continue
+            clean = pixels
+            if prefix == "ink" and self.ink_outlier_delta_e > 0 and len(pixels) > 20:
+                clean = self._filter_ink_outliers(pixels, self.ink_outlier_delta_e)
+                if len(clean) < 10:
+                    clean = pixels
+            rgb, lab = standard_color(np.mean(clean, axis=0))
+            setattr(result, prefix + "_aggregate_rgb", rgb)
+            setattr(result, prefix + "_aggregate_lab", lab)
+            if prefix != "paper":
+                rgb, lab = standard_color(np.median(clean, axis=0))
+                setattr(result, prefix + "_median_rgb", rgb)
+                setattr(result, prefix + "_median_lab", lab)
+            if prefix == "ink":
+                result.ink_filtered_pixels = len(clean)
+                result.ink_rejected_pixels = len(pixels) - len(clean)
 
     def _filter_ink_outliers(self, pixels: np.ndarray, max_delta_e: float) -> np.ndarray:
         """Remove ink pixels farther than max_delta_e from the median.
@@ -450,20 +416,6 @@ class StampLayerSeparator:
             pixels = pixels[keep]
 
         return pixels
-    @staticmethod
-    def _apply_calibration(rgb):
-        """Apply active scanner calibration to an RGB tuple, if available."""
-        try:
-            from utils.scanner_calibration import get_active_calibration
-            cal = get_active_calibration()
-            if cal and cal.is_valid:
-                corrected = cal.apply_correction(rgb)
-                if corrected:
-                    return corrected
-        except Exception:
-            pass
-        return rgb
-
     @staticmethod
     def _make_checkerboard(h: int, w: int, square: int = 16) -> np.ndarray:
         """Create a checkerboard transparency pattern."""

@@ -67,7 +67,10 @@ class LayerSeparatorDialog:
 
         self._authenticated_alignment = alignment_expected
 
+        self._input_image = pil_image
         self._16bit_source = getattr(pil_image, '_stampz_16bit_data', None)
+        self._source_encoding = getattr(pil_image, '_stampz_16bit_encoding', None)
+        self._source_raw = getattr(pil_image, '_stampz_is_raw', False)
         self.original_image = pil_image.convert('RGB'
                                                 )
         # Preserve RAW provenance across PIL RGB conversion.
@@ -95,6 +98,7 @@ class LayerSeparatorDialog:
         self._bg_rgb = None
         self._bg_mask = None       # locked background mask
         self._cancel_mask = None   # locked cancellation mask
+        self._cancel_references = {}
         self._ink_mask = None
         self._ink2_mask = None     # second ink color (bicolor stamps)
         self._paper_mask = None
@@ -193,6 +197,31 @@ class LayerSeparatorDialog:
         ttk.Button(r1b, text="Lock & Next ▸", command=self._lock_cancel).pack(side=tk.LEFT, padx=4)
         ttk.Button(r1b, text="Skip (no cancel)", command=self._skip_cancel).pack(side=tk.LEFT, padx=2)
         ttk.Button(r1b, text="◂ Back", command=lambda: self._go_step(0)).pack(side=tk.LEFT, padx=4)
+        r1c = ttk.Frame(f1)
+        r1c.pack(fill=tk.X, pady=(2, 0))
+        self.cancel_guided = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            r1c, text="Reference-guided (experimental)", variable=self.cancel_guided,
+            command=self._reference_mode_changed
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Label(r1c, text="Sample:").pack(side=tk.LEFT, padx=(6, 2))
+        self.cancel_reference_role = tk.StringVar(value="Ink 1")
+        ttk.Combobox(r1c, textvariable=self.cancel_reference_role, state="readonly",
+                     values=("Ink 1", "Ink 2", "Paper", "Cancel"), width=7).pack(side=tk.LEFT)
+        ttk.Button(r1c, text="Clear refs", command=self._clear_cancel_references).pack(side=tk.LEFT, padx=4)
+        ttk.Button(r1c, text="Original view", command=self._show_cancel_original).pack(side=tk.LEFT, padx=2)
+        r1d = ttk.Frame(f1)
+        r1d.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(r1d, text="Cancel ΔE00 max:").pack(side=tk.LEFT)
+        self.cancel_reference_distance = tk.DoubleVar(value=12.0)
+        ttk.Spinbox(r1d, from_=0, to=60, increment=1,
+                    textvariable=self.cancel_reference_distance, width=4).pack(side=tk.LEFT)
+        ttk.Label(r1d, text="Protection margin:").pack(side=tk.LEFT, padx=(8, 2))
+        self.cancel_reference_margin = tk.DoubleVar(value=3.0)
+        ttk.Spinbox(r1d, from_=0, to=30, increment=1,
+                    textvariable=self.cancel_reference_margin, width=4).pack(side=tk.LEFT)
+        self.cancel_reference_summary = ttk.Label(r1d, text="No references sampled")
+        self.cancel_reference_summary.pack(side=tk.LEFT, padx=6)
         self._step_frames.append(f1)
 
         # Step 2: Ink/Paper
@@ -323,6 +352,8 @@ class LayerSeparatorDialog:
         self._current_step = step
         # Reset downstream locks when going back
         if step <= 0:
+            self._cancel_references.clear()
+            self._update_cancel_reference_summary()
             self._bg_mask = None
             self._cancel_mask = None
             self._ink_mask = None
@@ -432,8 +463,11 @@ class LayerSeparatorDialog:
     # ================================================================== #
 
     def _on_canvas_click(self, event):
+        if self._current_step == 1 and self.cancel_guided.get():
+            self._sample_cancel_reference(event)
+            return
         if self._current_step != 0:
-            return  # only sample in step 0
+            return
         if self._photo_ref is None:
             return
         img_x, img_y = self._canvas_to_image(event.x, event.y)
@@ -460,9 +494,43 @@ class LayerSeparatorDialog:
     # Step 0: Background
     # ================================================================== #
 
+    def _region_pixels(self, mask):
+        from utils.segmentation_analytics import source_region_rgb, native_region_rgb
+        if not self._authenticated_alignment:
+            return source_region_rgb(self._input_image, mask)
+        from utils.aligned_layer_mask import native_layer_from_aligned_mask
+        source = self._alignment_source_image
+        native = getattr(source, "_stampz_16bit_data", None)
+        if native is None:
+            raise ValueError("Authenticated source lacks native RGB16 data")
+        geometry = self._alignment_record["geometry"]
+        rgba = native_layer_from_aligned_mask(
+            native, mask, geometry["transform_matrix"], geometry["crop_box"])
+        keep = rgba[:, :, 3] == 65535
+        alpha = getattr(source, "_stampz_alpha_mask", None)
+        if alpha is not None:
+            alpha = np.asarray(alpha)
+            if alpha.shape != keep.shape:
+                raise ValueError("Native transparency shape mismatch")
+            keep &= alpha == (65535 if alpha.dtype == np.uint16 else 255)
+        return native_region_rgb(rgba, keep, getattr(source, "_stampz_16bit_encoding", None))
+
+    def _write_local_tiff(self, path, mask):
+        from utils.segmentation_analytics import write_segmented_tiff
+        eligible = np.asarray(mask, dtype=bool).copy()
+        alpha = getattr(self._input_image, "_stampz_alpha_mask", None)
+        if alpha is not None:
+            alpha = np.asarray(alpha)
+            if alpha.shape != eligible.shape:
+                raise ValueError("Transparency and segmentation shapes differ")
+            eligible &= alpha == (65535 if alpha.dtype == np.uint16 else 255)
+        write_segmented_tiff(path, self._16bit_source, eligible,
+                             self._source_encoding, self._source_raw,
+                             self._source_filename)
+
     def _get_separator(self):
         from utils.stamp_layer_separator import StampLayerSeparator
-        sep = StampLayerSeparator(self.original_image)
+        sep = StampLayerSeparator(self.original_image, pixel_provider=self._region_pixels)
         sep.background_exterior_only = self.bg_exterior_only.get()
         if self._bg_rgb:
             sep.set_background_color(*self._bg_rgb)
@@ -522,34 +590,114 @@ class LayerSeparatorDialog:
     # Step 1: Cancellation
     # ================================================================== #
 
+    def _update_cancel_reference_summary(self):
+        roles = [r for r in ("Ink 1", "Ink 2", "Paper", "Cancel")
+                 if r in self._cancel_references]
+        self.cancel_reference_summary.configure(
+            text="Sampled: " + ", ".join(roles) if roles else "No references sampled")
+
+    def _reference_mode_changed(self):
+        if self.cancel_guided.get():
+            self.status_label.configure(
+                text="Select a reference type and click the image. Sample Ink 1 and Cancel first.")
+        else:
+            self.status_label.configure(text="Brightness/saturation mode. Preview or Add.")
+        if self._cancel_mask is not None:
+            self.status_label.configure(text="Prior passes remain accepted. Reset to start over.")
+
+    def _show_cancel_original(self):
+        # Reveal the underlying colors for reference sampling without
+        # undoing previously accepted cancellation masks or changing zoom.
+        self._current_pil = self.original_image
+        self._render()
+
+    def _clear_cancel_references(self):
+        self._cancel_references.clear()
+        self._update_cancel_reference_summary()
+        self.status_label.configure(text="References cleared. Prior passes unchanged; Reset to clear.")
+
+    def _sample_cancel_reference(self, event):
+        if self._photo_ref is None or self._bg_mask is None:
+            return
+        x, y = self._canvas_to_image(event.x, event.y)
+        w, h = self.original_image.size
+        if not (0 <= x < w and 0 <= y < h):
+            return
+        role = self.cancel_reference_role.get()
+        invalid = self._bg_mask
+        if role != "Cancel" and self._cancel_mask is not None:
+            invalid = invalid | self._cancel_mask
+        if invalid[y, x]:
+            self.status_label.configure(text="Choose a retained reference pixel, not an excluded region.")
+            return
+        # Match the existing 5-by-5 background sample size. The underlying
+        # original image, not the cyan/magenta preview, supplies the RGB.
+        y1, y2 = max(y - 2, 0), min(y + 3, h)
+        x1, x2 = max(x - 2, 0), min(x + 3, w)
+        valid = ~invalid[y1:y2, x1:x2]
+        pixels = self._arr[y1:y2, x1:x2][valid]
+        rgb = np.median(pixels, axis=0)
+        self._cancel_references[role] = tuple(rgb.tolist())
+        self._update_cancel_reference_summary()
+        r, g, b = (int(round(v)) for v in rgb)
+        self.status_label.configure(
+            text=f"{role}: RGB({r}, {g}, {b}) from {len(pixels)} pixels. Select another reference or Preview.")
+
+    def _cancel_candidates(self):
+        # One candidate path shared by Preview, Add and the legacy Lock.
+        try:
+            if not self.cancel_guided.get():
+                return (self._get_separator()._mask_cancellation(self._bg_mask),
+                        np.zeros_like(self._bg_mask))
+            refs = self._cancel_references
+            if "Cancel" not in refs or "Ink 1" not in refs:
+                messagebox.showinfo("Sample References", "Sample Ink 1 and Cancel before previewing.")
+                return None
+            from utils.reference_segmentation import reference_cancellation_masks
+            protected = [refs[r] for r in ("Ink 1", "Ink 2", "Paper") if r in refs]
+            return reference_cancellation_masks(
+                self._arr, ~self._bg_mask, refs["Cancel"], protected,
+                self.cancel_reference_distance.get(), self.cancel_reference_margin.get())
+        except Exception as exc:
+            messagebox.showerror("Cancellation Preview", str(exc))
+            return None
+
     def _preview_cancel(self):
         """Preview what CURRENT thresholds would catch (cyan), plus already-added (magenta)."""
         if self._bg_mask is None:
             return
-        sep = self._get_separator()
-        new_cancel = sep._mask_cancellation(self._bg_mask)
+        candidates = self._cancel_candidates()
+        if candidates is None:
+            return
+        new_cancel, withheld = candidates
         # Exclude already-accumulated pixels from the new detection
         if self._cancel_mask is not None:
             new_cancel = new_cancel & ~self._cancel_mask
+            withheld = withheld & ~self._cancel_mask
 
         arr = np.array(self.original_image).copy()
         arr[self._bg_mask] = [255, 255, 255]
         # Show accumulated cancel in magenta, new preview in cyan
         if self._cancel_mask is not None:
             arr[self._cancel_mask] = [255, 0, 255]  # magenta = already added
+        arr[withheld] = [255, 180, 0]  # amber = protected/uncertain, retained
         arr[new_cancel] = [0, 255, 255]  # cyan = would be added
-        self._show_image(Image.fromarray(arr))
+        self._current_pil = Image.fromarray(arr)
+        self._render()
         n_new = int(np.sum(new_cancel))
         n_total = n_new + (int(np.sum(self._cancel_mask)) if self._cancel_mask is not None else 0)
         self.status_label.configure(
-            text=f"Preview: {n_new:,} new (cyan) + {n_total - n_new:,} accumulated (magenta) = {n_total:,} total")
+            text=f"Preview: {n_new:,} new (cyan) + {n_total - n_new:,} added (magenta)"
+                 + (f"; {int(withheld.sum()):,} retained (amber)" if self.cancel_guided.get() else ""))
 
     def _add_cancel_pass(self):
         """Add current threshold detection to the accumulated cancel mask."""
         if self._bg_mask is None:
             return
-        sep = self._get_separator()
-        new_cancel = sep._mask_cancellation(self._bg_mask)
+        candidates = self._cancel_candidates()
+        if candidates is None:
+            return
+        new_cancel, _ = candidates
         if self._cancel_mask is None:
             self._cancel_mask = new_cancel
         else:
@@ -566,6 +714,10 @@ class LayerSeparatorDialog:
     def _use_black_ink_extractor(self, preview=False):
         """Run the Black Ink Extractor. Preview shows cyan, Add accumulates."""
         if self._bg_mask is None:
+            return
+        if self.cancel_guided.get():
+            messagebox.showinfo("Reference Mode",
+                                "Use Preview / + Add in reference mode, or disable it for Black Ink Extractor.")
             return
         try:
             from black_ink_extractor import extract_black_ink
@@ -648,8 +800,13 @@ class LayerSeparatorDialog:
             return
         # If nothing was added yet, do a single pass with current thresholds
         if self._cancel_mask is None:
-            sep = self._get_separator()
-            self._cancel_mask = sep._mask_cancellation(self._bg_mask)
+            if self.cancel_guided.get():
+                messagebox.showinfo("Review First", "Preview and + Add the desired candidate mask before locking.")
+                return
+            candidates = self._cancel_candidates()
+            if candidates is None:
+                return
+            self._cancel_mask = candidates[0]
         self._separator = self._get_separator()
         n = int(np.sum(self._cancel_mask))
         self._current_step = 2
@@ -702,7 +859,16 @@ class LayerSeparatorDialog:
             r.ink_percentage = r.ink_pixels / stamp_total * 100
             r.ink2_percentage = r.ink2_pixels / stamp_total * 100
             r.paper_percentage = r.paper_pixels / stamp_total * 100
-        sep._compute_aggregates(r)
+        try:
+            sep._compute_aggregates(r)
+        except Exception as exc:
+            # Keep visual segmentation/export available but never display a
+            # preview-derived or partially computed analytical estimate.
+            for prefix in ("ink", "ink2", "paper"):
+                for suffix in ("aggregate_rgb", "aggregate_lab", "median_rgb", "median_lab"):
+                    if hasattr(r, prefix + "_" + suffix):
+                        setattr(r, prefix + "_" + suffix, None)
+            messagebox.showwarning("Region measurements unavailable", str(exc))
         self._result = r
 
         # Update results display
@@ -831,31 +997,16 @@ class LayerSeparatorDialog:
         if self._16bit_source is not None:
             # Preserve 16-bit depth — save as TIFF so StampZ can use full precision
             try:
-                import tifffile
-                h, w = mask.shape
-                src16 = self._16bit_source
-                rgba16 = np.full((h, w, 4), 65535, dtype=np.uint16)
-                rgba16[mask, :3] = src16[mask]
-                rgba16[mask, 3] = 65535
-                rgba16[~mask, :3] = 65535
-                rgba16[~mask, 3] = 0
                 ext = '.tif'
                 if self._source_filename:
                     src_dir = os.path.dirname(self._source_filename)
                     path = os.path.join(src_dir, f"{base}_{layer}{ext}")
                 else:
                     path = os.path.join(tempfile.gettempdir(), f"{base}_{layer}{ext}")
-                if getattr(self.original_image, '_stampz_is_raw', False):
-                    tifffile.imwrite(
-                        path,
-                        rgba16,
-                        description="StampZ linear RAW"
-                    )
-                else:
-                    tifffile.imwrite(path, rgba16)
+                self._write_local_tiff(path, mask)
             except Exception as e:
-                print(f"DEBUG: 16-bit open-in-stampz failed ({e}), falling back to 8-bit")
-                self._16bit_source = None  # retry as 8-bit below
+                messagebox.showerror("16-bit export failed", f"{e}\nNo 8-bit fallback was performed.")
+                return
         if self._16bit_source is None:
             arr = np.array(self.original_image)
             rgba = np.full((arr.shape[0], arr.shape[1], 4), 255, dtype=np.uint8)
@@ -876,7 +1027,13 @@ class LayerSeparatorDialog:
             messagebox.showinfo("Saved", f"Layer saved to:\n{path}\n\nOpen it manually in StampZ.")
 
     def _update_results_display(self, r):
+        from utils.segmentation_analytics import lab_swatch
         two_color = r.ink2_mask is not None and r.ink2_pixels > 0
+        for label, swatch in ((self._ink_values_label, self._ink_swatch),
+                              (self._ink2_values_label, self._ink2_swatch),
+                              (self._paper_values_label, self._paper_swatch)):
+            label.configure(text="Region measurement unavailable")
+            swatch.configure(bg="#808080")
         if two_color:
             self.results_label.configure(
                 text=f"Separation: {r.ink_pixels:,} Ink 1 / {r.ink2_pixels:,} Ink 2 / {r.paper_pixels:,} paper. Save regions to analyze."
@@ -893,17 +1050,19 @@ class LayerSeparatorDialog:
             ir, ig, ib = r.ink_aggregate_rgb
             lbl = "Ink 1:" if two_color else "Ink:"
             self._ink_values_label.configure(
-                text=f"{lbl}  L*={L:.1f}  a*={a:.1f}  b*={b:.1f}   │   R={ir:.0f}  G={ig:.0f}  B={ib:.0f}"
+                text=f"{lbl}  L*={L:.1f}  a*={a:.1f}  b*={b:.1f}   │   Source R={ir:.0f}  G={ig:.0f}  B={ib:.0f}"
             )
-            self._ink_swatch.configure(bg=f"#{int(ir):02x}{int(ig):02x}{int(ib):02x}")
+            sr, sg, sb = lab_swatch(r.ink_aggregate_lab)
+            self._ink_swatch.configure(bg=f"#{sr:02x}{sg:02x}{sb:02x}")
         # Ink 2 values (bicolor stamps)
         if two_color and r.ink2_aggregate_lab and r.ink2_aggregate_rgb:
             L2, a2, b2 = r.ink2_aggregate_lab
             ir2, ig2, ib2 = r.ink2_aggregate_rgb
             self._ink2_values_label.configure(
-                text=f"Ink 2:  L*={L2:.1f}  a*={a2:.1f}  b*={b2:.1f}   │   R={ir2:.0f}  G={ig2:.0f}  B={ib2:.0f}"
+                text=f"Ink 2:  L*={L2:.1f}  a*={a2:.1f}  b*={b2:.1f}   │   Source R={ir2:.0f}  G={ig2:.0f}  B={ib2:.0f}"
             )
-            self._ink2_swatch.configure(bg=f"#{int(ir2):02x}{int(ig2):02x}{int(ib2):02x}")
+            sr, sg, sb = lab_swatch(r.ink2_aggregate_lab)
+            self._ink2_swatch.configure(bg=f"#{sr:02x}{sg:02x}{sb:02x}")
             self._ink2_info_frame.pack(fill=tk.X, padx=12, pady=(2, 0))
         else:
             self._ink2_info_frame.pack_forget()
@@ -912,9 +1071,10 @@ class LayerSeparatorDialog:
             L, a, b = r.paper_aggregate_lab
             pr, pg, pb = r.paper_aggregate_rgb
             self._paper_values_label.configure(
-                text=f"Paper:  L*={L:.1f}  a*={a:.1f}  b*={b:.1f}   │   R={pr:.0f}  G={pg:.0f}  B={pb:.0f}"
+                text=f"Paper:  L*={L:.1f}  a*={a:.1f}  b*={b:.1f}   │   Source R={pr:.0f}  G={pg:.0f}  B={pb:.0f}"
             )
-            self._paper_swatch.configure(bg=f"#{int(pr):02x}{int(pg):02x}{int(pb):02x}")
+            sr, sg, sb = lab_swatch(r.paper_aggregate_lab)
+            self._paper_swatch.configure(bg=f"#{sr:02x}{sg:02x}{sb:02x}")
 
     # ================================================================== #
     # Save
@@ -984,20 +1144,13 @@ class LayerSeparatorDialog:
                     # tifffile handles uint16 RGBA natively; PNG 16-bit RGBA
                     # is not reliably supported by PIL.
                     try:
-                        import tifffile
-                        h, w = mask.shape
-                        src16 = self._16bit_source  # (H, W, 3) uint16
-                        rgba16 = np.full((h, w, 4), 65535, dtype=np.uint16)
-                        rgba16[mask, :3] = src16[mask]  # visible: original 16-bit colour
-                        rgba16[mask, 3] = 65535          # fully opaque
-                        rgba16[~mask, :3] = 65535        # transparent areas: white
-                        rgba16[~mask, 3] = 0             # fully transparent
                         out_path = os.path.join(d, f"{base}_{ln}.tif")
-                        tifffile.imwrite(out_path, rgba16)
+                        self._write_local_tiff(out_path, mask)
                         saved_as.append(f"{ln}: 16-bit TIFF")
                         continue
                     except Exception as e:
-                        print(f"DEBUG: 16-bit save failed ({e}), falling back to 8-bit PNG")
+                        messagebox.showerror("16-bit export failed", f"{e}\nNo 8-bit fallback was performed.")
+                        return
                 # 8-bit fallback (or tifffile unavailable)
                 arr = np.array(self.original_image)
                 rgba = np.full((arr.shape[0], arr.shape[1], 4), 255, dtype=np.uint8)
