@@ -10,7 +10,7 @@ colorspacious==1.1.2
 scikit-image>=0.25,<0.26
 
 # Spectral analysis and plotting dependencies
-matplotlib==3.9.2
+matplotlib==3.10.8
 pandas==2.2.3
 seaborn==0.13.2
 scikit-learn==1.5.2
