@@ -81,6 +81,7 @@ class EllipsoidManager:
 
         # Render state.
         self._artists: List = []
+        self.navigation_objects = []
         self._stats_artist = None
         self._corner_artists = {}
         self._corner_click_id = None
@@ -248,6 +249,7 @@ class EllipsoidManager:
             except Exception:
                 pass
         self._artists = []
+        self.navigation_objects = []
 
     def render(self) -> None:
         """Draw all visible ellipsoids on the current axis."""
@@ -471,7 +473,7 @@ class EllipsoidManager:
         for stamp, fit in (self._fits_whole or {}).items():
             if not self.visibility_states.get(stamp, True):
                 continue
-            self._draw_one(fit, self._stamp_colour(stamp))
+            self._draw_one(fit, self._stamp_colour(stamp), f"stamp {stamp}")
 
     def _render_tone(self) -> None:
         for (stamp, cluster), fit in (self._fits_tone or {}).items():
@@ -488,9 +490,9 @@ class EllipsoidManager:
                 except Exception:
                     pass
             colour = raw_colour or self._stamp_colour(stamp)
-            self._draw_one(fit, colour)
+            self._draw_one(fit, colour, f"stamp {stamp} cluster {cluster}")
 
-    def _draw_one(self, fit: EllipsoidFit, colour: str) -> None:
+    def _draw_one(self, fit: EllipsoidFit, colour: str, label: str) -> None:
         # Suppress matplotlib's divide/overflow warnings on near-degenerate
         # ellipsoids; render output is correct, the warnings are cosmetic.
         #
@@ -509,6 +511,13 @@ class EllipsoidManager:
                     linewidth=0, antialiased=True,
                 )
                 self._artists.append(outer)
+                from .pair_geometry import ViewObject
+                center = tuple(float(v) for v in fit.centroid)
+                extent = tuple(float(np.max(np.abs(m - c)))
+                               for m, c in zip((Xo, Yo, Zo), center))
+                if np.isfinite(center).all() and np.isfinite(extent).all():
+                    self.navigation_objects.append(ViewObject(
+                        f"Ellipsoid {label}", center, extent))
             except Exception as e:
                 self.logger.warning("Outer ellipsoid render failed: %s", e)
 

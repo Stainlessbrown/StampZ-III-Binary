@@ -30,6 +30,7 @@ class SphereManager:
         self.canvas = canvas
         self.data_df = data_df
         self.sphere_objects = []  # Store references to sphere objects for later removal
+        self.navigation_objects = []
         
         # Constants for sphere rendering
         self.ALPHA = 0.15  # Fixed transparency
@@ -74,6 +75,7 @@ class SphereManager:
             
             # Clear the list of sphere objects
             self.sphere_objects = []
+            self.navigation_objects = []
             self.logger.info(f"Cleared {count} sphere/circle objects from plot")
         except Exception as e:
             self.logger.error(f"Error clearing spheres: {str(e)}")
@@ -305,6 +307,12 @@ class SphereManager:
                     
                     # Add to list of objects for later removal
                     self.sphere_objects.append(sphere)
+                    # Record actual rendered geometry for camera navigation.
+                    from .pair_geometry import ViewObject
+                    if np.isfinite(center).all() and np.isfinite(radius):
+                        self.navigation_objects.append(ViewObject(
+                            f"Sphere {color} (row {idx})",
+                            center, (radius, radius, radius)))
                     sphere_count += 1
                     
                 except Exception as e:

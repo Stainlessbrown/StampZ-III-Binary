@@ -49,10 +49,21 @@ from .ellipsoid_manager import EllipsoidManager
 from .reference_point_calculator import ReferencePointCalculator
 from .group_display_manager import GroupDisplayManager
 from .zoom_controls import ZoomControls
+from .marker_scale import register_data_marker, apply_marker_scale
 from gui.collapsible_controls import CollapsibleSection
 from logging import getLogger
 # Initialize logging
 setup_logging()
+
+class PlotCanvas(FigureCanvasTkAgg):
+    """Apply view-relative display aids immediately before each canvas draw."""
+
+    def draw(self):
+        callback = getattr(self, "before_draw", None)
+        if callback is not None:
+            callback()
+        super().draw()
+
 
 class Plot3DApp:
     # Dictionary of marker sizes for different marker types
@@ -83,6 +94,7 @@ class Plot3DApp:
             sheet_name: Optional sheet name for multi-sheet files (ODS/XLSX)
         """
         self._refresh_in_progress = False
+        self._marker_scale_percent = 100.0
         self.axis_range_changed = False  # Flag to track when axis ranges change
         self.label_type = label_type  # Store label type
         self.use_rgb = (label_type in ['RGB', 'CMY'])  # Set for compatibility with existing code
@@ -660,7 +672,7 @@ class Plot3DApp:
                 # Special handling for line-type markers (x and +)
                 if marker in ['x', '+']:
                     # Use plot for line markers instead of scatter
-                    ax.plot(
+                    artist, = ax.plot(
                         [row['Xnorm']], 
                         [row['Ynorm']], 
                         [row['Znorm']],
@@ -674,7 +686,7 @@ class Plot3DApp:
                     )
                 else:
                     # Original scatter plot for other markers
-                    ax.scatter(
+                    artist = ax.scatter(
                         row['Xnorm'], 
                         row['Ynorm'], 
                         row['Znorm'],
@@ -686,6 +698,9 @@ class Plot3DApp:
                         edgecolors='none',  # No edges for filled markers
                         linewidths=0  # No line width
                     )
+                register_data_marker(
+                    artist, marker_size, self._marker_scale_percent,
+                    depth_position=(row['Xnorm'], row['Ynorm'], row['Znorm']))
             # Group visibility is now handled at the beginning of plotting
             # No need for duplicate code here
             
@@ -1457,7 +1472,7 @@ class Plot3DApp:
             data_id = row.get('DataID', f'Row {idx}')
             marker_size = self.MARKER_SIZES.get(marker, 25)
             
-            ax.scatter(
+            artist = ax.scatter(
                 row[h_col], row[v_col],
                 c=color,
                 marker=marker,
@@ -1467,6 +1482,7 @@ class Plot3DApp:
                 edgecolors='none',
                 linewidths=0
             )
+            register_data_marker(artist, marker_size, self._marker_scale_percent)
         
         # --- Sphere circles -------------------------------------------------------
         self.sphere_manager.update_references(ax, self.canvas, self.df)
@@ -1993,6 +2009,23 @@ class Plot3DApp:
         self.ellipsoid_manager.set_mode(self.ellipsoid_mode_var.get())
         self.ellipsoid_manager.render()
             
+    def _on_marker_scale(self, value):
+        """Scale only measurement markers, without a plot refresh."""
+        self._marker_scale_percent = float(value)
+        self._marker_scale_label.set(f"{self._marker_scale_percent:.0f}%")
+        apply_marker_scale(self.current_ax, self._marker_scale_percent)
+        if self.current_ax is not None:
+            self.canvas.draw_idle()
+
+    def _reset_marker_scale(self):
+        self._marker_scale_var.set(100)
+        self._on_marker_scale(100)
+
+    def _before_plot_draw(self):
+        controls = getattr(self, "pair_view_controls", None)
+        if controls is not None:
+            controls.update_depth()
+
     def _init_ui(self):
         """
         Creates and arranges all UI elements including the plot canvas, 
@@ -2016,7 +2049,8 @@ class Plot3DApp:
         canvas_frame.grid_rowconfigure(0, weight=1)
         
         # Use the figure created before _init_ui and create canvas
-        self.canvas = FigureCanvasTkAgg(self.fig, master=canvas_frame)
+        self.canvas = PlotCanvas(self.fig, master=canvas_frame)
+        self.canvas.before_draw = self._before_plot_draw
         self.canvas.draw()
         canvas_widget = self.canvas.get_tk_widget()
         canvas_widget.grid(row=0, column=0, sticky='nsew')
@@ -2137,10 +2171,24 @@ class Plot3DApp:
         )
         self.rotation_controls.pack(fill=tk.BOTH, expand=True)
         self.canvas.mpl_connect('button_release_event', self._sync_mouse_rotation)
+        from .pair_view_controls import PairViewControls
+        self.pair_view_controls = PairViewControls(rotation_section.content_frame, self)
+        self.pair_view_controls.pack(fill=tk.X, expand=False, padx=3, pady=5)
         
         # Initialize zoom controls in a collapsible section (expanded by default)
         zoom_section = CollapsibleSection(self.control_frame, "🔍 Zoom Controls", expanded=True)
         zoom_section.grid(row=4, column=0, sticky='ew', padx=5, pady=5)
+        marker_frame = ttk.Frame(zoom_section.content_frame)
+        marker_frame.pack(fill=tk.X, padx=4, pady=3)
+        self._marker_scale_var = tk.DoubleVar(value=self._marker_scale_percent)
+        self._marker_scale_label = tk.StringVar(value=f"{self._marker_scale_percent:.0f}%")
+        ttk.Label(marker_frame, text="Marker scale").grid(row=0, column=0, sticky="w", padx=2)
+        ttk.Scale(marker_frame, from_=50, to=200, variable=self._marker_scale_var,
+                  command=self._on_marker_scale).grid(row=0, column=1, sticky="ew", padx=3)
+        ttk.Label(marker_frame, textvariable=self._marker_scale_label, width=5).grid(row=0, column=2)
+        ttk.Button(marker_frame, text="100%", width=5, command=self._reset_marker_scale).grid(
+            row=0, column=3, padx=2)
+        marker_frame.columnconfigure(1, weight=1)
         
         try:
             # Ensure figure exists
@@ -2891,12 +2939,13 @@ class Plot3DApp:
             marker_size = self.MARKER_SIZES.get(marker, 25)
             data_id = row.get('DataID', f'Row {idx}')
 
-            ax.scatter(
+            artist = ax.scatter(
                 x_pts[i], y_pts[i], z_pts[i],
                 c=color, marker=marker, s=marker_size,
                 label=data_id, zorder=10,
                 edgecolors='black', linewidths=0.3
             )
+            register_data_marker(artist, marker_size, self._marker_scale_percent)
 
         # ── Central L* axis with tick labels inside the cylinder ─────
         ax.plot([0, 0], [0, 0], [0, 100], color='black', linewidth=1.0,
