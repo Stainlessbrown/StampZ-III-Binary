@@ -76,7 +76,7 @@ class RotationControls(tk.LabelFrame):
         """Convert from knob angle (0-360) to plot elevation (-180 to 180)"""
         # Same mapping as azimuth and roll
         normalized = knob_angle % 360
-        return normalized - 180 if normalized <= 180 else normalized - 540
+        return normalized - 180
     
     def _plot_to_knob_azimuth(self, azimuth):
         """Convert from plot azimuth (-180 to 180) to knob angle (0-360)"""
@@ -87,7 +87,7 @@ class RotationControls(tk.LabelFrame):
         """Convert from knob angle (0-360) to plot azimuth (-180 to 180)"""
         # Map 0-360 to -180 to 180
         normalized = knob_angle % 360
-        return normalized - 180 if normalized <= 180 else normalized - 540
+        return normalized - 180
     
     def _plot_to_knob_roll(self, roll):
         """Convert from plot roll (-180 to 180) to knob angle (0-360)"""
@@ -98,8 +98,16 @@ class RotationControls(tk.LabelFrame):
         """Convert from knob angle (0-360) to plot roll (-180 to 180)"""
         # Same mapping as azimuth
         normalized = knob_angle % 360
-        return normalized - 180 if normalized <= 180 else normalized - 540
+        return normalized - 180
         
+    def reverse_view(self):
+        """Reverse the current camera direction (not the data)."""
+        if self.use_2d_view.get() and self.current_plane is not None:
+            self.use_2d_view.set(False)
+        self.current_plane = None
+        self.update_values(-self._elevation, self._azimuth + 180, self._roll)
+        self._trigger_callback()
+
     def _create_controls(self):
         """Create rotation control UI elements using rotary knobs"""
         # Container frame with more horizontal room
@@ -144,6 +152,22 @@ class RotationControls(tk.LabelFrame):
             command=self._reset_rotation
         )
         reset_btn.grid(row=2, column=0, sticky='ew', padx=5, pady=3)
+        ttk.Button(main_frame, text="Reverse View",
+                   command=self.reverse_view).grid(
+                       row=4, column=0, sticky='ew', padx=5, pady=3)
+
+        # Available in Matplotlib 3.10+; keep older builds functional.
+        import matplotlib as mpl
+        if "axes3d.mouserotationstyle" in mpl.rcParams:
+            self.mouse_rotation = tk.StringVar(
+                value=mpl.rcParams["axes3d.mouserotationstyle"])
+            selector = ttk.Combobox(main_frame, state="readonly", width=16,
+                                    textvariable=self.mouse_rotation,
+                                    values=("azel", "trackball", "sphere", "arcball"))
+            selector.grid(row=5, column=0, padx=5, pady=3, sticky='ew')
+            selector.bind("<<ComboboxSelected>>", lambda event:
+                mpl.rcParams.__setitem__("axes3d.mouserotationstyle",
+                                         self.mouse_rotation.get()))
         
         # Add plane view buttons frame
         self._create_plane_view_buttons(main_frame)
@@ -695,8 +719,8 @@ class RotationControls(tk.LabelFrame):
             # Define the angles for each plane view (in plot coordinates -180 to 180)
             views = {
                 'xy': {'elev': 90, 'azim': 0, 'roll': 0},       # X/Y plane (top view)
-                'xz': {'elev': 0, 'azim': 0, 'roll': 0},        # X/Z plane (front view)
-                'yz': {'elev': 0, 'azim': 90, 'roll': 0}        # Y/Z plane (side view)
+                'xz': {'elev': 0, 'azim': -90, 'roll': 0},      # X/Z plane (look along -Y)
+                'yz': {'elev': 0, 'azim': 0, 'roll': 0}         # Y/Z plane (look along +X)
             }
             
             if plane in views:
@@ -715,10 +739,10 @@ class RotationControls(tk.LabelFrame):
                 azim_knob = self._plot_to_knob_azimuth(self._azimuth)
                 roll_knob = self._plot_to_knob_roll(self._roll)
                 
-                # Update spinbox variables
-                self.elevation_var.set(round(elev_knob))
-                self.azimuth_var.set(round(azim_knob))
-                self.roll_var.set(round(roll_knob))
+                # Spinboxes display plot angles, knobs use offset angles.
+                self.elevation_var.set(round(self._elevation))
+                self.azimuth_var.set(round(self._azimuth))
+                self.roll_var.set(round(self._roll))
                 
                 # Update knob positions
                 if self.elevation_knob:

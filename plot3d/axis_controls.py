@@ -1,3 +1,4 @@
+import math
 import tkinter as tk
 from tkinter import ttk
 
@@ -29,6 +30,13 @@ class AxisControls(tk.LabelFrame):
         # Create shared variables for all axes
         self.min_var = tk.StringVar(value="0.0")
         self.max_var = tk.StringVar(value="1.0")
+        self.aspect_mode = tk.StringVar(value="Cubic")
+        self._applied_aspect_mode = "Cubic"
+        self.range_fields = {
+            'x': (self.min_var, self.max_var),
+            'y': (tk.StringVar(value="0.0"), tk.StringVar(value="1.0")),
+            'z': (tk.StringVar(value="0.0"), tk.StringVar(value="1.0")),
+        }
         
         # Create variables for tick label visibility
         self.x_tick_visible = tk.BooleanVar(value=True)
@@ -46,24 +54,23 @@ class AxisControls(tk.LabelFrame):
         range_frame = tk.Frame(control_frame)
         range_frame.grid(row=0, column=0, sticky='ew')
         
-        # Min control
-        tk.Label(range_frame, text="Range:").grid(row=0, column=0, padx=2)
-        min_entry = tk.Entry(
-            range_frame,
-            textvariable=self.min_var,
-            width=6
-        )
-        min_entry.grid(row=0, column=1, padx=2)
-        
-        # Max control
-        tk.Label(range_frame, text="to").grid(row=0, column=2, padx=2)
-        max_entry = tk.Entry(
-            range_frame,
-            textvariable=self.max_var,
-            width=6
-        )
-        max_entry.grid(row=0, column=3, padx=2)
-        
+        ttk.Label(range_frame, text="3D aspect:").grid(row=0, column=0, padx=2)
+        ttk.Combobox(range_frame, textvariable=self.aspect_mode,
+                     values=("Cubic", "Proportional", "Stretch to fit"),
+                     state="readonly", width=16).grid(row=0, column=1, columnspan=3)
+        self._range_rows = []
+        for row, (axis, fields) in enumerate(self.range_fields.items(), 1):
+            label = ttk.Label(range_frame, text=axis.upper())
+            lo = ttk.Entry(range_frame, textvariable=fields[0], width=7)
+            mid = ttk.Label(range_frame, text="to")
+            hi = ttk.Entry(range_frame, textvariable=fields[1], width=7)
+            widgets = (label, lo, mid, hi)
+            for col, widget in enumerate(widgets):
+                widget.grid(row=row, column=col, padx=2)
+            self._range_rows.append(widgets)
+        self.aspect_mode.trace_add("write", lambda *_: self._update_range_rows())
+        self._update_range_rows()
+
         # Button frame under the range controls
         button_frame = tk.Frame(control_frame)
         button_frame.grid(row=1, column=0, sticky='ew', pady=(2, 0))
@@ -122,29 +129,43 @@ class AxisControls(tk.LabelFrame):
         if self.on_update:
             self.on_update()
     
+    def _update_range_rows(self):
+        cubic = self.aspect_mode.get() == "Cubic"
+        self._range_rows[0][0].configure(text="All" if cubic else "X")
+        for row in self._range_rows[1:]:
+            for widget in row:
+                if cubic:
+                    widget.grid_remove()
+                else:
+                    widget.grid()
+
     def _apply_changes(self):
+        mode = self.aspect_mode.get()
         try:
-            min_val = float(self.min_var.get())
-            max_val = float(self.max_var.get())
-            
-            # Validate range
-            if min_val >= max_val:
-                return
-            
-            # Update all axes
-            for axis in ['x', 'y', 'z']:
-                self.axis_vars[f'{axis}_min'].set(min_val)
-                self.axis_vars[f'{axis}_max'].set(max_val)
-            
+            axes = ('x',) if mode == "Cubic" else ('x', 'y', 'z')
+            ranges = {axis: tuple(float(v.get()) for v in self.range_fields[axis])
+                      for axis in axes}
+            if any(not math.isfinite(lo) or not math.isfinite(hi) or lo >= hi
+                   for lo, hi in ranges.values()):
+                raise ValueError("Invalid range")
+            if mode == "Cubic":
+                ranges = dict.fromkeys(('x', 'y', 'z'), ranges['x'])
+            for axis, (lo, hi) in ranges.items():
+                self.axis_vars[f'{axis}_min'].set(lo)
+                self.axis_vars[f'{axis}_max'].set(hi)
+                for field, value in zip(self.range_fields[axis], (lo, hi)):
+                    field.set(str(value))
+            self._applied_aspect_mode = mode
             if self.on_update:
                 self.on_update()
-        except ValueError:
-            # Reset to current values if invalid input
-            self._reset_range()
-    
+        except (ValueError, tk.TclError):
+            from tkinter import messagebox
+            messagebox.showerror("Invalid Range", "Enter finite minimum and maximum values, with minimum < maximum.", parent=self)
+
     def _reset_range(self):
-        self.min_var.set("0.0")
-        self.max_var.set("1.0")
+        for fields in self.range_fields.values():
+            fields[0].set("0.0")
+            fields[1].set("1.0")
         self._apply_changes()
 
     def update_checkbox_labels(self, using_rgb=False):

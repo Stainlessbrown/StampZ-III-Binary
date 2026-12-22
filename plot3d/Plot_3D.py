@@ -436,12 +436,6 @@ class Plot3DApp:
             current_ylim = None
             current_zlim = None
             
-            # Store zoom controls state if available
-            zoom_state = None
-            if hasattr(self, 'zoom_controls') and self.zoom_controls:
-                zoom_state = self.zoom_controls.get_current_limits()
-                print(f"Stored zoom state from zoom controls: {zoom_state}")
-            
             if hasattr(self, 'fig') and hasattr(self.fig, 'axes') and len(self.fig.axes) > 0:
                 try:
                     current_ax = self.fig.axes[0]  # Get the first (and likely only) axes
@@ -542,84 +536,30 @@ class Plot3DApp:
             if hasattr(self, 'zoom_controls') and self.zoom_controls:
                 self.zoom_controls.update_axes_reference(ax)
             
-            # Get the ranges from axis controls (using x values as they should all be the same)
-            try:
-                min_val = float(self.axis_vars['x_min'].get())
-                max_val = float(self.axis_vars['x_max'].get())
-                if min_val >= max_val:
-                    messagebox.showerror("Invalid Range", "Min value must be less than max value")
-                    min_val = 0.0
-                    max_val = 1.0
-            except (ValueError, tk.TclError) as e:
-                print(f"Error getting axis ranges: {e}")
-                min_val = 0.0
-                max_val = 1.0
-            # If axis range was changed via controls or we don't have stored limits,
-            # apply the range from axis controls
+            # Use the applied range settings, or the actual pre-refresh axes limits.
             if self.axis_range_changed or current_xlim is None or current_ylim is None or current_zlim is None:
-                # Apply the same range to all axes to maintain aspect ratio
-                ax.set_xlim([min_val, max_val])
-                ax.set_ylim([min_val, max_val])
-                ax.set_zlim([min_val, max_val])
-                print(f"Using axis control limits: [{min_val}, {max_val}]")
-                # Reset the flag after applying
+                for axis, setter in zip("xyz", (ax.set_xlim, ax.set_ylim, ax.set_zlim)):
+                    try:
+                        lo = float(self.axis_vars[f'{axis}_min'].get())
+                        hi = float(self.axis_vars[f'{axis}_max'].get())
+                        if not np.isfinite([lo, hi]).all() or lo >= hi:
+                            lo, hi = 0.0, 1.0
+                    except (ValueError, tk.TclError):
+                        lo, hi = 0.0, 1.0
+                    setter(lo, hi)
                 self.axis_range_changed = False
             else:
-                # Check if we have a stored zoom state from the zoom controls
-                if zoom_state and all(zoom_state.values()):
-                    # Use the zoom controls state
-                    ax.set_xlim(zoom_state['xlim'])
-                    ax.set_ylim(zoom_state['ylim'])
-                    ax.set_zlim(zoom_state['zlim'])
-                    print(f"Restored zoom from zoom controls: X={zoom_state['xlim']}, Y={zoom_state['ylim']}, Z={zoom_state['zlim']}")
-                else:
-                    # Otherwise, restore previously stored limits (preserves zoom level)
-                    ax.set_xlim(current_xlim)
-                    ax.set_ylim(current_ylim)
-                    ax.set_zlim(current_zlim)
-                    print(f"Restored zoom levels: X={current_xlim}, Y={current_ylim}, Z={current_zlim}")
-            
-            # Choose aspect ratio based on whether spheres are being displayed
-            # Use 1:1:1 when spheres are shown to keep them round, otherwise use dynamic ratios
-            use_equal_aspect = False
-            
-            # Check if any spheres are currently visible
-            if hasattr(self, 'sphere_manager') and self.sphere_manager:
-                # Check if any sphere checkboxes are enabled
-                if hasattr(self, 'show_delta_e_sphere') and self.show_delta_e_sphere.get():
-                    use_equal_aspect = True
-                elif hasattr(self, 'show_nested_spheres') and self.show_nested_spheres.get():
-                    use_equal_aspect = True
-            
-            if use_equal_aspect:
-                # Use equal aspect ratio to keep spheres round
-                ax.set_box_aspect([1, 1, 1])
-                print("Applied equal aspect ratios [1, 1, 1] to preserve sphere geometry")
-            else:
-                # Calculate dynamic aspect ratios to maximize window space utilization
-                xlim = ax.get_xlim()
-                ylim = ax.get_ylim()
-                zlim = ax.get_zlim()
-                
-                # Calculate ranges
-                x_range = xlim[1] - xlim[0]
-                y_range = ylim[1] - ylim[0]
-                z_range = zlim[1] - zlim[0]
-                
-                # Calculate aspect ratios to fill available space
-                max_range = max(x_range, y_range, z_range)
-                aspect_ratios = [
-                    x_range / max_range,
-                    y_range / max_range,
-                    z_range / max_range
-                ]
-                
-                # Apply calculated aspect ratios
-                ax.set_box_aspect(aspect_ratios)
-                print(f"Applied dynamic aspect ratios: {aspect_ratios} based on ranges X={x_range:.3f}, Y={y_range:.3f}, Z={z_range:.3f}")
+                ax.set_xlim(current_xlim)
+                ax.set_ylim(current_ylim)
+                ax.set_zlim(current_zlim)
+            self._apply_cartesian_aspect(ax)
+            if hasattr(self, 'zoom_controls') and self.zoom_controls:
+                self.zoom_controls.update_current_limits()
             print("Applying rotation values to plot")
-            # First priority: Use rotation controls values
-            if hasattr(self, 'rotation_controls'):
+            # Preserve actual mouse-driven orientation before consulting controls.
+            if current_elev is not None and current_azim is not None:
+                ax.view_init(elev=current_elev, azim=current_azim, roll=current_roll or 0)
+            elif hasattr(self, 'rotation_controls'):
                 try:
                     elev = self.rotation_controls.elevation
                     azim = self.rotation_controls.azimuth
@@ -1349,6 +1289,20 @@ class Plot3DApp:
             # Always ensure the refresh lock is released
             self._refresh_in_progress = False
     
+    def _apply_cartesian_aspect(self, ax):
+        """Preserve normalized plot-space geometry unless stretch is requested."""
+        from .view_geometry import aspect_limits
+        mode = getattr(self.axis_controls, '_applied_aspect_mode', 'Cubic')
+        limits, aspect = aspect_limits((ax.get_xlim(), ax.get_ylim(), ax.get_zlim()), mode)
+        for setter, pair in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), limits):
+            setter(pair)
+        ax.set_box_aspect(aspect)
+
+    def _sync_mouse_rotation(self, event=None):
+        ax = self.current_ax
+        if ax is not None and hasattr(ax, 'elev') and hasattr(self, 'rotation_controls'):
+            self.rotation_controls.update_values(ax.elev, ax.azim, ax.roll)
+
     def _apply_rotation(self, elev=None, azim=None, roll=None):
         """Apply rotation directly to the current plot without full refresh"""
         if not hasattr(self, 'current_ax') or self.current_ax is None:
@@ -2182,6 +2136,7 @@ class Plot3DApp:
             hue_wheel_3d_callback=self._toggle_cylindrical_view
         )
         self.rotation_controls.pack(fill=tk.BOTH, expand=True)
+        self.canvas.mpl_connect('button_release_event', self._sync_mouse_rotation)
         
         # Initialize zoom controls in a collapsible section (expanded by default)
         zoom_section = CollapsibleSection(self.control_frame, "🔍 Zoom Controls", expanded=True)
@@ -2726,6 +2681,8 @@ class Plot3DApp:
     def _toggle_cylindrical_view(self):
         """Toggle in/out of the 3D cylindrical L*C*h* hue-wheel view."""
         self._cylindrical_mode = not self._cylindrical_mode
+        if not self._cylindrical_mode:
+            self.axis_range_changed = True
         print(f"Cylindrical L*C*h* mode: {'ON' if self._cylindrical_mode else 'OFF'}")
         # Update button text to indicate toggle state
         if hasattr(self, 'rotation_controls') and self.rotation_controls:
@@ -3145,6 +3102,15 @@ class Plot3DApp:
             # We don't need to do a full refresh because the zoom controls
             # already update the plot. We just need to update any related UI
             
+            if (not self._cylindrical_mode and not self._is_2d_mode()
+                    and hasattr(self.current_ax, 'get_zlim')):
+                self._apply_cartesian_aspect(self.current_ax)
+                # Keep the user's zoom center, but synchronize the adjusted limits.
+                self.zoom_controls.current_xlim = self.current_ax.get_xlim()
+                self.zoom_controls.current_ylim = self.current_ax.get_ylim()
+                self.zoom_controls.current_zlim = self.current_ax.get_zlim()
+                self.canvas.draw_idle()
+
             # If axis ranges were provided (from a preset load)
             if axis_ranges:
                 print(f"Updating axis ranges from preset: {axis_ranges}")
