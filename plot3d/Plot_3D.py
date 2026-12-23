@@ -391,8 +391,11 @@ class Plot3DApp:
         # Schedule delayed file opening only as a backup
         # in case the immediate opening failed
         # Focus on the main window
-        self.root.focus_force()
-        self.controls_window.show()
+        def present_initial_workspace():
+            self.controls_window.show()
+            self.canvas.draw_idle()
+
+        self.root.after_idle(present_initial_workspace)
         
         # Start main loop only in standalone mode
         if not self.is_embedded:
@@ -2447,9 +2450,7 @@ class Plot3DApp:
         # Create initial toggles
         self._update_sphere_toggles()
 
-        # Force frame updates
-        sphere_frame.update()
-        sphere_frame.update_idletasks()
+        # Let Tk process layout after UI construction completes.
 
         # ------------------------------------------------------------------ #
         # Ellipsoid Visibility section (peer of the Sphere Visibility panel)
