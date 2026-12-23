@@ -5,9 +5,8 @@ from pathlib import Path
 import numpy as np
 import tifffile
 
-from utils.alignment_provenance import read_alignment_provenance
+from utils.native_layer_source import load_authenticated_layer_source
 from utils.aligned_layer_mask import native_layer_from_aligned_mask
-from utils.image_processor import load_image
 from utils.layer_provenance import (
     layer_companion_path,
     read_layer_provenance,
@@ -41,13 +40,8 @@ def export_native_layer(
         )
 
     # Authenticate the original acquisition and alignment independently.
-    alignment = read_alignment_provenance(aligned)
-
-    source_path = alignment["source"]["path"]
-
-    source_image, _ = load_image(
-        source_path,
-        display_only=True,
+    alignment, source_image, _ = (
+        load_authenticated_layer_source(aligned)
     )
 
     pixels = getattr(source_image, "_stampz_16bit_data", None)

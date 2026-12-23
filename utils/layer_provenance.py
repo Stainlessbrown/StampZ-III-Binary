@@ -113,13 +113,9 @@ def write_layer_provenance(
 
     import tifffile
 
-    from utils.alignment_provenance import (
-        companion_path,
-        read_alignment_provenance,
-        sha256_file,
-    )
+    from utils.alignment_provenance import sha256_file
     from utils.aligned_layer_mask import native_layer_from_aligned_mask
-    from utils.image_processor import load_image
+    from utils.native_layer_source import load_authenticated_layer_source
 
     if layer_type not in (
         "ink", "paper", "ink2", "cancellation", "stamp"
@@ -142,12 +138,8 @@ def write_layer_provenance(
             f"Layer provenance already exists: {destination}"
         )
 
-    alignment = read_alignment_provenance(aligned)
-
-    source_path = alignment["source"]["path"]
-
-    source_image, _ = load_image(
-        source_path, display_only=True
+    alignment, source_image, alignment_identity = (
+        load_authenticated_layer_source(aligned)
     )
 
     source_pixels = getattr(
@@ -233,8 +225,6 @@ def write_layer_provenance(
     ):
         raise ValueError("sRGB TIFF incorrectly designated linear")
 
-    alignment_companion = companion_path(aligned)
-
     record = {
         "schema": LAYER_PROVENANCE_SCHEMA,
         "version": LAYER_PROVENANCE_VERSION,
@@ -251,12 +241,7 @@ def write_layer_provenance(
             "sha256": sha256_file(layer),
             "size": list(layer_image_size(expected)),
         },
-        "alignment": {
-            "path": str(aligned),
-            "companion_path": str(alignment_companion),
-            "companion_sha256": sha256_file(alignment_companion),
-            "source_sha256": alignment["source"]["sha256"],
-        },
+        "alignment": alignment_identity,
         "segmentation_mask": mask_record,
         "mask_transfer": "source-forward-nearest-neighbor-v1",
     }
@@ -305,13 +290,9 @@ def read_layer_provenance(layer_path):
 
     import tifffile
 
-    from utils.alignment_provenance import (
-        companion_path,
-        read_alignment_provenance,
-        sha256_file,
-    )
+    from utils.alignment_provenance import sha256_file
     from utils.aligned_layer_mask import native_layer_from_aligned_mask
-    from utils.image_processor import load_image
+    from utils.native_layer_source import load_authenticated_layer_source
 
     layer = Path(layer_path).resolve(strict=True)
     companion = layer_companion_path(layer)
@@ -373,31 +354,21 @@ def read_layer_provenance(layer_path):
         alignment_info.get("path", "")
     ).resolve(strict=True)
 
-    alignment_companion = companion_path(aligned)
-
-    if (
-        str(alignment_companion)
-        != alignment_info.get("companion_path")
-    ):
-        raise ValueError("Alignment companion path mismatch")
-
-    if (
-        sha256_file(alignment_companion)
-        != alignment_info.get("companion_sha256")
-    ):
-        raise ValueError("Alignment provenance SHA-256 mismatch")
-
-    alignment = read_alignment_provenance(aligned)
-
-    if (
-        alignment["source"]["sha256"]
-        != alignment_info.get("source_sha256")
-    ):
-        raise ValueError("Original source SHA-256 mismatch")
-
-    source_image, _ = load_image(
-        alignment["source"]["path"], display_only=True
+    alignment, source_image, actual_identity = (
+        load_authenticated_layer_source(aligned)
     )
+
+    if "kind" in alignment_info or "kind" in actual_identity:
+        if alignment_info != actual_identity:
+            raise ValueError("Portable alignment provenance mismatch")
+    else:
+        for field, message in (
+            ("companion_path", "Alignment companion path mismatch"),
+            ("companion_sha256", "Alignment provenance SHA-256 mismatch"),
+            ("source_sha256", "Original source SHA-256 mismatch"),
+        ):
+            if alignment_info.get(field) != actual_identity.get(field):
+                raise ValueError(message)
 
     source_pixels = getattr(
         source_image, "_stampz_16bit_data", None
