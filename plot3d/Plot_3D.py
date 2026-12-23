@@ -50,6 +50,7 @@ from .reference_point_calculator import ReferencePointCalculator
 from .group_display_manager import GroupDisplayManager
 from .zoom_controls import ZoomControls
 from .marker_scale import register_data_marker, apply_marker_scale
+from .control_workspace import ControlWorkspace
 from gui.collapsible_controls import CollapsibleSection
 from logging import getLogger
 # Initialize logging
@@ -391,6 +392,7 @@ class Plot3DApp:
         # in case the immediate opening failed
         # Focus on the main window
         self.root.focus_force()
+        self.controls_window.show()
         
         # Start main loop only in standalone mode
         if not self.is_embedded:
@@ -2039,7 +2041,6 @@ class Plot3DApp:
         
         # Configure main container grid
         main_container.grid_columnconfigure(0, weight=1)  # Canvas area
-        main_container.grid_columnconfigure(1, weight=0)  # Controls area
         main_container.grid_rowconfigure(0, weight=1)
         
         # Create canvas frame FIRST before any controls
@@ -2070,11 +2071,11 @@ class Plot3DApp:
         
         canvas_widget.bind('<Configure>', _on_resize)
         
-        # Create toolbar frame and toolbar
-        toolbar_frame = ttk.Frame(canvas_frame)
-        toolbar_frame.grid(row=1, column=0, sticky='ew')
-        toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame)
-        toolbar.update()
+        # The plot retains only a way to reopen its modeless control window.
+        reopen_frame = ttk.Frame(canvas_frame)
+        reopen_frame.grid(row=1, column=0, sticky='ew')
+        ttk.Button(reopen_frame, text="Show Controls",
+                   command=lambda: self.controls_window.show()).pack(side=tk.RIGHT, padx=5, pady=3)
         
         # Initialize sphere manager now that figure exists
         self.sphere_manager = SphereManager(self.fig.gca(), self.canvas, self.df)
@@ -2099,53 +2100,33 @@ class Plot3DApp:
         self.ellipsoid_toggle_vars = {}
         self.ellipsoid_toggle_frame = None  # populated when the panel is built
         
-        # NOW create controls container
-        controls_container = ttk.Frame(main_container)
-        controls_container.grid(row=0, column=1, sticky='nsew', padx=5, pady=5)
-        controls_container.grid_rowconfigure(0, weight=1)
-        controls_container.grid_columnconfigure(0, weight=1)
-        
-        # Create scrollable canvas for controls
-        # Increased width from 300 to 400 to accommodate all rotation controls
-        control_canvas = tk.Canvas(controls_container, width=400)  
-        control_scrollbar = ttk.Scrollbar(controls_container, orient="vertical", command=control_canvas.yview)
-        control_canvas.configure(yscrollcommand=control_scrollbar.set)
-        
-        # Create control frame inside canvas
-        self.control_frame = ttk.Frame(control_canvas)
-        
-        # IMPORTANT: Configure grid for control frame to display grid-based widgets (collapsible sections)
-        self.control_frame.grid_columnconfigure(0, weight=1)  # Make column expandable
-        
-        # Add control frame to canvas with proper width (370px to match the increased canvas width)
-        canvas_frame_window = control_canvas.create_window((0, 0), window=self.control_frame, anchor='nw', width=370)  # Slightly less than canvas width
-        
-        # Configure grid weights and sticky settings
-        control_canvas.grid(row=0, column=0, sticky='nsew', padx=(5,0))  # Add padding on left
-        control_scrollbar.grid(row=0, column=1, sticky='ns', padx=(0,5))  # Add padding on right
-        
-        # Configure column weights
-        controls_container.grid_columnconfigure(0, weight=1)
-        controls_container.grid_columnconfigure(1, weight=0)  # Scrollbar column should not expand
-        
+        # Build every control inside a separate, non-modal toplevel.
+        self.controls_window = ControlWorkspace(self.root)
+        self.control_frame = self.controls_window.frame
+        # Matplotlib toolbar still operates on the original plot canvas.
+        toolbar_frame = ttk.Frame(self.control_frame)
+        toolbar_frame.grid(row=0, column=0, sticky='ew', padx=5, pady=5)
+        self.toolbar = NavigationToolbar2Tk(self.canvas, toolbar_frame)
+        self.toolbar.update()
+
         # Initialize axis controls first
         self.axis_controls = AxisControls(
             self.control_frame,
             self.axis_vars,
             on_update=self._on_axis_range_changed
         )
-        self.axis_controls.grid(row=0, column=0, sticky='ew', padx=5, pady=5)
+        self.axis_controls.grid(row=1, column=0, sticky='ew', padx=5, pady=5)
         
         # Create Refresh Data button at top (always visible, not collapsible)
         button_frame = create_button_frame(
             self.control_frame, 
             on_refresh=self.refresh_plot
         )
-        button_frame.grid(row=1, column=0, sticky='ew', padx=5, pady=5)
+        button_frame.grid(row=2, column=0, sticky='ew', padx=5, pady=5)
         
         # Axis label toggle (cosmetic — data is normalized regardless)
         label_frame = ttk.Frame(self.control_frame)
-        label_frame.grid(row=2, column=0, sticky='ew', padx=5, pady=2)
+        label_frame.grid(row=3, column=0, sticky='ew', padx=5, pady=2)
         ttk.Label(label_frame, text="Axis Labels:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=(0, 6))
         self._label_type_var = tk.StringVar(value=self.label_type)
         for lbl_text, lbl_val in [("L*a*b*", "LAB"), ("RGB", "RGB"), ("CMY", "CMY")]:
@@ -2160,7 +2141,7 @@ class Plot3DApp:
         rotation_section = CollapsibleSection(
             self.control_frame, "🔄 Rotation & Views", expanded=False
         )
-        rotation_section.grid(row=3, column=0, sticky='ew', padx=5, pady=5)
+        rotation_section.grid(row=4, column=0, sticky='ew', padx=5, pady=5)
         self.rotation_controls = RotationControls(
             rotation_section.content_frame,
             on_rotation_change=self._rotation_changed_callback,
@@ -2177,7 +2158,7 @@ class Plot3DApp:
         
         # Initialize zoom controls in a collapsible section (expanded by default)
         zoom_section = CollapsibleSection(self.control_frame, "🔍 Zoom Controls", expanded=True)
-        zoom_section.grid(row=4, column=0, sticky='ew', padx=5, pady=5)
+        zoom_section.grid(row=5, column=0, sticky='ew', padx=5, pady=5)
         marker_frame = ttk.Frame(zoom_section.content_frame)
         marker_frame.pack(fill=tk.X, padx=4, pady=3)
         self._marker_scale_var = tk.DoubleVar(value=self._marker_scale_percent)
@@ -2229,48 +2210,9 @@ class Plot3DApp:
             import traceback
             traceback.print_exc()
         
-        # Note: Canvas frame, figure, and toolbar are now created BEFORE controls
-        
-        # Configure column weights
-        controls_container.grid_columnconfigure(0, weight=1)
-        controls_container.grid_columnconfigure(1, weight=0)  # Scrollbar column should not expand
-        
-        # Bind frame configuration to update scroll region
-        def _on_control_frame_configure(event):
-            # Update scrollregion to include all of the control frame
-            control_canvas.configure(scrollregion=control_canvas.bbox("all"))
-            # Update the width of the canvas window to fit the control frame
-            control_canvas.itemconfig(canvas_frame_window, width=control_canvas.winfo_width())
-        
-        # Bind events for scrolling
-        self.control_frame.bind('<Configure>', _on_control_frame_configure)
-        
-        # Add mouse wheel scrolling with platform-specific handling
-        def _on_control_mousewheel(event):
-            if platform.system() == 'Windows':
-                control_canvas.yview_scroll(int(-1*(event.delta/120)), "units")
-            elif platform.system() == 'Darwin':  # macOS
-                control_canvas.yview_scroll(int(-1*event.delta), "units")
-            else:  # Linux
-                if hasattr(event, 'num'):
-                    if event.num == 4:
-                        control_canvas.yview_scroll(-1, "units")
-                    elif event.num == 5:
-                        control_canvas.yview_scroll(1, "units")
-        
-        # Bind mouse wheel events
-        control_canvas.bind_all('<MouseWheel>', _on_control_mousewheel)  # Windows and macOS
-        control_canvas.bind_all('<Button-4>', _on_control_mousewheel)    # Linux scroll up
-        control_canvas.bind_all('<Button-5>', _on_control_mousewheel)    # Linux scroll down
-        
-        # Note: Axis controls, label toggle, and rotation controls are now initialized earlier
-        
-        # Ensure the control frame can expand properly
-        self.control_frame.grid_columnconfigure(0, weight=1)
-        
         # Create highlight frame and manager in a collapsible section
         point_id_section = CollapsibleSection(self.control_frame, "📍 Point Identification", expanded=False)
-        point_id_section.grid(row=5, column=0, sticky='ew', padx=5, pady=5)
+        point_id_section.grid(row=6, column=0, sticky='ew', padx=5, pady=5)
         
         self.highlight_frame = ttk.Frame(point_id_section.content_frame)
         self.highlight_frame.pack(fill=tk.BOTH, expand=True)
@@ -2309,7 +2251,7 @@ class Plot3DApp:
 
         # K-means section
         kmeans_section = CollapsibleSection(self.control_frame, "📊 K-means", expanded=False)
-        kmeans_section.grid(row=6, column=0, sticky='ew', padx=5, pady=5)
+        kmeans_section.grid(row=7, column=0, sticky='ew', padx=5, pady=5)
         
         # Create group display frame inside collapsible section
         group_display_frame = ttk.Frame(kmeans_section.content_frame)
@@ -2325,11 +2267,11 @@ class Plot3DApp:
         
         # K-medoids section (separate from K-means)
         kmedoids_section = CollapsibleSection(self.control_frame, "📐 K-medoids", expanded=False)
-        kmedoids_section.grid(row=7, column=0, sticky='ew', padx=5, pady=5)
+        kmedoids_section.grid(row=8, column=0, sticky='ew', padx=5, pady=5)
 
         # Create trendline section in a collapsible section
         trendline_section = CollapsibleSection(self.control_frame, "📏 Trend Lines", expanded=False)
-        trendline_section.grid(row=8, column=0, sticky='ew', padx=5, pady=5)
+        trendline_section.grid(row=9, column=0, sticky='ew', padx=5, pady=5)
         
         # Create inner frame for trendline controls
         self.trendline_frame = ttk.Frame(trendline_section.content_frame)
@@ -2402,7 +2344,7 @@ class Plot3DApp:
 
         # Create ΔE Analysis section in a collapsible section
         delta_e_section = CollapsibleSection(self.control_frame, "🔬 ΔE Analysis", expanded=False)
-        delta_e_section.grid(row=9, column=0, sticky='ew', padx=5, pady=5)
+        delta_e_section.grid(row=10, column=0, sticky='ew', padx=5, pady=5)
         
         # Create ΔE Manager GUI inside collapsible section
         if hasattr(self, 'delta_e_manager') and self.delta_e_manager:
@@ -2432,7 +2374,7 @@ class Plot3DApp:
         
         # Create Pairwise ΔE section as its own collapsible section
         pairwise_section = CollapsibleSection(self.control_frame, "🔬 Pairwise ΔE", expanded=False)
-        pairwise_section.grid(row=10, column=0, sticky='ew', padx=5, pady=5)
+        pairwise_section.grid(row=11, column=0, sticky='ew', padx=5, pady=5)
         print(f"DEBUG PAIRWISE: manager exists={hasattr(self, 'pairwise_delta_e_manager')}")
         if hasattr(self, 'pairwise_delta_e_manager') and self.pairwise_delta_e_manager:
             try:
@@ -2464,7 +2406,7 @@ class Plot3DApp:
         
         # Create sphere visibility section in a collapsible section
         sphere_section = CollapsibleSection(self.control_frame, "🚪 Sphere Visibility", expanded=False)
-        sphere_section.grid(row=11, column=0, sticky='ew', padx=5, pady=5)
+        sphere_section.grid(row=12, column=0, sticky='ew', padx=5, pady=5)
         
         # Create sphere visibility frame inside the section with grid layout for canvas + scrollbar
         sphere_frame = ttk.Frame(sphere_section.content_frame)
@@ -2513,7 +2455,7 @@ class Plot3DApp:
         # Ellipsoid Visibility section (peer of the Sphere Visibility panel)
         # ------------------------------------------------------------------ #
         ellipsoid_section = CollapsibleSection(self.control_frame, "🥚 Ellipsoid Visibility", expanded=False)
-        ellipsoid_section.grid(row=12, column=0, sticky='ew', padx=5, pady=5)
+        ellipsoid_section.grid(row=13, column=0, sticky='ew', padx=5, pady=5)
         ell_frame = ttk.Frame(ellipsoid_section.content_frame)
         ell_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         # Master on/off
@@ -2543,10 +2485,15 @@ class Plot3DApp:
         self.ellipsoid_toggle_frame.grid(row=3, column=0, sticky='ew', padx=5, pady=2)
         self._update_ellipsoid_toggles()
         
-        # No duplicate zoom controls needed - already initialized after rotation controls
-        
-        # Configure control frame grid
-        self.control_frame.grid_columnconfigure(0, weight=1)
+        # Reflow existing panels on resize without recreating their widgets.
+        self.controls_window.finish()
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = min(500, screen_w)
+        height = min(850, max(260, screen_h - 100))
+        x = max(0, min(self.root.winfo_x() + self.root.winfo_width(), screen_w - width))
+        y = max(0, min(self.root.winfo_y(), screen_h - height - 40))
+        self.controls_window.geometry(f"{width}x{height}+{x}+{y}")
                     
     def _configure_window_geometry(self):
         """Calculate and set optimal window size and position based on screen dimensions."""
@@ -2583,7 +2530,7 @@ class Plot3DApp:
             self.root.geometry(f"{window_width}x{window_height}+{x_position}+{y_position}")
             
             # Set minimum size to ensure controls remain usable
-            self.root.minsize(900, 700)
+            self.root.minsize(500, 400)
         except Exception as e:
             # Fall back to default size if anything goes wrong
             print(f"Warning: Could not calculate optimal window size: {e}")
@@ -3086,7 +3033,13 @@ class Plot3DApp:
                 print(f"Warning: Error closing Hue Wheel: {e}")
         
         try:
-            plt.close('all')
+            if hasattr(self, 'controls_window') and self.controls_window.winfo_exists():
+                self.controls_window.destroy()
+        except tk.TclError:
+            pass
+
+        try:
+            plt.close(self.fig)
         except Exception as e:
             print(f"Warning: Error closing plots: {str(e)}")
             

@@ -1,4 +1,5 @@
 """Interactive, camera-only navigation around a rendered pair or trendline."""
+import math
 import tkinter as tk
 from tkinter import ttk
 import numpy as np
@@ -16,9 +17,9 @@ class PairViewControls(ttk.LabelFrame):
         self.a = tk.StringVar(master=self)
         self.b = tk.StringVar(master=self)
         self.angle = tk.DoubleVar(master=self, value=0)
-        self.angle_label = tk.StringVar(master=self, value="0°")
+        self.angle_label = tk.StringVar(master=self, value="0.0")
         self.inclination = tk.DoubleVar(master=self, value=90)
-        self.inclination_label = tk.StringVar(master=self, value="90°")
+        self.inclination_label = tk.StringVar(master=self, value="90.0")
         self._syncing = False
         self.status = tk.StringVar(master=self, value="Load visible spheres / ellipsoids.")
         self._pending = None
@@ -50,16 +51,16 @@ class PairViewControls(ttk.LabelFrame):
                 ("Across axis", self._across))):
             ttk.Button(self, text=name, command=command).grid(
                 row=4, column=col, sticky="ew", padx=2, pady=4)
-        ttk.Label(self, text="Inclination").grid(row=5, column=0, sticky="w", padx=3)
+        ttk.Label(self, text="Inclination (°)").grid(row=5, column=0, sticky="w", padx=3)
         inclination_slider = ttk.Scale(self, from_=0, to=180, variable=self.inclination,
                                       command=self._queue_inclination)
         inclination_slider.grid(row=5, column=1, sticky="ew", padx=3)
-        ttk.Label(self, textvariable=self.inclination_label, width=5).grid(row=5, column=2)
-        ttk.Label(self, text="Orbit").grid(row=6, column=0, sticky="w", padx=3)
+        self._angle_spinbox(5, self.inclination, self.inclination_label, 180)
+        ttk.Label(self, text="Orbit (°)").grid(row=6, column=0, sticky="w", padx=3)
         orbit_slider = ttk.Scale(self, from_=0, to=360, variable=self.angle,
                                  command=self._queue_orbit)
         orbit_slider.grid(row=6, column=1, sticky="ew", padx=3)
-        ttk.Label(self, textvariable=self.angle_label, width=5).grid(row=6, column=2)
+        self._angle_spinbox(6, self.angle, self.angle_label, 360)
         for slider in (inclination_slider, orbit_slider):
             slider.bind("<ButtonPress-1>", self._sync_from_camera)
         ttk.Button(self, text="−15° orbit", command=lambda: self._step(-15)).grid(
@@ -83,6 +84,39 @@ class PairViewControls(ttk.LabelFrame):
         self._mouse_release_id = app.canvas.mpl_connect(
             "button_release_event", self._on_plot_release)
         self.columnconfigure(1, weight=1)
+
+    def _angle_spinbox(self, row, angle, text, maximum):
+        """Use separate entry text so incomplete typing never corrupts a slider."""
+        commit = lambda: self._commit_angle(angle, text, maximum)
+        spinbox = ttk.Spinbox(self, from_=0, to=maximum, increment=1,
+                              format="%.1f", textvariable=text, width=6,
+                              wrap=(maximum == 360), command=commit)
+        spinbox.grid(row=row, column=2, padx=3)
+        spinbox.bind("<Return>", lambda event: commit())
+        spinbox.bind("<FocusOut>", lambda event: commit())
+        return spinbox
+
+    def _commit_angle(self, angle, text, maximum):
+        current = angle.get()
+        try:
+            value = float(text.get())
+            if not math.isfinite(value):
+                raise ValueError("Angle must be finite")
+        except (ValueError, tk.TclError):
+            text.set(f"{current:.1f}")
+            return
+        value = round(max(0.0, min(float(maximum), value)), 1)
+        text.set(f"{value:.1f}")
+        # Leaving an unchanged entry should not move the camera or quantize
+        # the angle obtained by dragging the slider / rotating with the mouse.
+        if value == round(current, 1) or self._syncing:
+            return
+        self._syncing = True
+        try:
+            angle.set(value)
+        finally:
+            self._syncing = False
+        self._schedule_view()
 
     def _depth_changed(self, event=None):
         self.depth_label.set(f"{self.depth_opacity.get():.0f}%")
@@ -174,9 +208,9 @@ class PairViewControls(ttk.LabelFrame):
         self._syncing = True
         try:
             self.inclination.set(inclination)
-            self.inclination_label.set(f"{inclination:.0f}°")
+            self.inclination_label.set(f"{inclination:.1f}")
             self.angle.set(orbit)
-            self.angle_label.set(f"{orbit:.0f}°")
+            self.angle_label.set(f"{orbit:.1f}")
         finally:
             self._syncing = False
 
@@ -225,12 +259,12 @@ class PairViewControls(ttk.LabelFrame):
 
     def _queue_inclination(self, value):
         if not self._syncing:
-            self.inclination_label.set(f"{float(value):.0f}°")
+            self.inclination_label.set(f"{float(value):.1f}")
             self._schedule_view()
 
     def _queue_orbit(self, value):
         if not self._syncing:
-            self.angle_label.set(f"{float(value):.0f}°")
+            self.angle_label.set(f"{float(value):.1f}")
             self._schedule_view()
 
     def _schedule_view(self):
