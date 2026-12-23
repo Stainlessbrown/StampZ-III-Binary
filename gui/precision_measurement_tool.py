@@ -11,7 +11,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 import matplotlib.patches as patches
 from matplotlib.patches import FancyArrowPatch
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageTk
 import os
 import json
 from datetime import datetime
@@ -34,7 +34,9 @@ class PrecisionMeasurementTool:
         # Create window
         self.root = tk.Toplevel(parent) if parent else tk.Tk()
         self.root.title("Precision Measurements - StampZ")
-        self.root.geometry("1400x900")
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        self.root.geometry(f"{screen_w - 60}x{screen_h - 100}")
         
         # Initialize measurement engine
         self.measurement_engine = MeasurementEngine()
@@ -68,16 +70,21 @@ class PrecisionMeasurementTool:
         self.dragging = False
         self.snap_tolerance = 5  # degrees for snap-to-horizontal/vertical
         
-        # Magnified cursor state
-        self.magnify_radius = 100  # Size of magnified circle in pixels
-        self.magnify_zoom_factor = 4  # Magnification level (4x)
-        self.magnified_circle_patch = None  # Circle outline
-        self.magnified_image_patch = None  # Magnified image inside circle
-        self.magnified_crosshair_lines = []  # Crosshair lines
+        # Independent magnifier state
+        self.magnifier_size = 201
+        self.magnifier_photo = None
+        self.magnifier_source = None
+        self.magnifier_artist = None
         self.last_magnified_x = None
         self.last_magnified_y = None
-        self.magnified_cursor_enabled = tk.BooleanVar(value=True)  # Toggle for magnified cursor
-        
+        self.last_magnifier_key = None
+        self.magnify_mode = tk.StringVar(
+            master=self.root, value="Auto"
+        )
+        self.magnified_cursor_enabled = tk.BooleanVar(
+            master=self.root, value=True
+        )
+
         # UI state
         self.precision_decimals = 2  # Default to 2 decimal places - adequate for stamps
         self.show_pixel_coords = False
@@ -100,8 +107,8 @@ class PrecisionMeasurementTool:
         self.root.update_idletasks()
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
-        x = (screen_width // 2) - (self.root.winfo_reqwidth() // 2)
-        y = (screen_height // 2) - (self.root.winfo_reqheight() // 2)
+        x = (screen_width // 2) - (self.root.winfo_width() // 2)
+        y = (screen_height // 2) - (self.root.winfo_height() // 2)
         self.root.geometry(f"+{x}+{y}")
         
     def setup_ui(self):
@@ -343,7 +350,7 @@ class PrecisionMeasurementTool:
                        variable=self.fixed_offset_var,
                        command=self.toggle_fixed_offset).pack(anchor="w")
         
-        ttk.Checkbutton(options_frame, text="Show magnified cursor", 
+        ttk.Checkbutton(options_frame, text="Show magnifier panel",
                        variable=self.magnified_cursor_enabled,
                        command=self._on_magnified_cursor_toggle).pack(anchor="w")
         
@@ -457,39 +464,102 @@ class PrecisionMeasurementTool:
         return_button.configure(style="Accent.TButton")
         
     def setup_plot_panel(self, parent):
-        """Setup the matplotlib plot panel"""
+        """Set up independent image and magnifier panels."""
         plot_frame = ttk.Frame(parent)
         plot_frame.pack(side="right", fill="both", expand=True)
-        
-        # Create matplotlib figure
+
+        self.magnifier_panel = ttk.LabelFrame(
+            plot_frame, text="Magnifier", padding=5
+        )
+        self.magnifier_panel.pack(
+            side="right", fill="y", padx=(6, 0)
+        )
+
+        self.magnifier_canvas = tk.Canvas(
+            self.magnifier_panel,
+            width=self.magnifier_size,
+            height=self.magnifier_size,
+            background="#444444",
+            highlightthickness=0
+        )
+        self.magnifier_canvas.pack()
+
+        self.magnifier_item = (
+            self.magnifier_canvas.create_image(
+                0, 0, anchor="nw"
+            )
+        )
+
+        self.magnifier_label = ttk.Label(
+            self.magnifier_panel,
+            text="Move over image",
+            anchor="center"
+        )
+        self.magnifier_label.pack(fill="x", pady=5)
+
+        ttk.Label(
+            self.magnifier_panel,
+            text="Magnification"
+        ).pack(anchor="w")
+
+        menu = ttk.Combobox(
+            self.magnifier_panel,
+            textvariable=self.magnify_mode,
+            values=("Auto", "1x", "2x", "4x"),
+            state="readonly", width=10
+        )
+        menu.pack(fill="x", pady=3)
+        menu.bind(
+            "<<ComboboxSelected>>",
+            self._on_magnification_change
+        )
+
+        self.measurement_plot_frame = ttk.Frame(plot_frame)
+        self.measurement_plot_frame.pack(
+            side="left", fill="both", expand=True
+        )
+
         self.fig, self.ax = plt.subplots(figsize=(10, 8))
-        self.fig.patch.set_facecolor('white')
-        
-        # Create canvas
-        self.canvas = FigureCanvasTkAgg(self.fig, master=plot_frame)
-        self.canvas.draw()
-        
-        # Add toolbar
-        toolbar = NavigationToolbar2Tk(self.canvas, plot_frame)
-        toolbar.update()
-        
-        # Pack canvas
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        
-        # Bind click events
-        self.canvas.mpl_connect('button_press_event', self.on_plot_click)
-        self.canvas.mpl_connect('button_release_event', self.on_plot_release)
-        self.canvas.mpl_connect('motion_notify_event', self.on_plot_hover)
-        
-        # Initial plot setup
-        self.ax.set_title("Click to Load Image or Use Measurement Tools", fontsize=12)
-        self.ax.set_aspect('equal')
-        # Remove all axis elements
+        self.fig.patch.set_facecolor("white")
+        self.fig.subplots_adjust(
+            left=0.015, right=0.985,
+            bottom=0.015, top=0.96
+        )
+
+        self.canvas = FigureCanvasTkAgg(
+            self.fig, master=self.measurement_plot_frame
+        )
+
+        self.toolbar = NavigationToolbar2Tk(
+            self.canvas, self.measurement_plot_frame
+        )
+        self.toolbar.update()
+
+        self.canvas.get_tk_widget().pack(
+            fill="both", expand=True
+        )
+
+        self.canvas.mpl_connect(
+            "button_press_event", self.on_plot_click
+        )
+        self.canvas.mpl_connect(
+            "button_release_event", self.on_plot_release
+        )
+        self.canvas.mpl_connect(
+            "motion_notify_event", self.on_plot_hover
+        )
+
+        self.ax.set_title(
+            "Click to Load Image or Use Measurement Tools",
+            fontsize=12
+        )
+        self.ax.set_aspect("equal")
         self.ax.set_axis_off()
-        
-        # If we have an image from main app, load it
-        if hasattr(self, 'image_path') and self.measurement_engine.image:
+
+        if hasattr(self, "image_path") and self.measurement_engine.image:
             self.load_image_into_plot()
+        else:
+            self.canvas.draw()
         
     def load_image_dialog(self):
         """Load image via file dialog"""
@@ -514,18 +584,22 @@ class PrecisionMeasurementTool:
         if not self.measurement_engine.image:
             return
             
+        self._clear_magnified_cursor()
         self.ax.clear()
         
         # Display image (use explicit extent and nearest interpolation for precise pixel alignment)
         image_array = np.array(self.measurement_engine.image)
         height, width = image_array.shape[:2]
-        self.ax.imshow(
+        self.magnifier_artist = self.ax.imshow(
             image_array,
             origin='upper',
             extent=(0, width, height, 0),
             interpolation='nearest'
         )
         
+        # Reuse source pixels already held by Matplotlib
+        self.magnifier_source = self.magnifier_artist.get_array()
+
         # Set title with image info
         if self.measurement_engine.dpi:
             # Convert DPI to float to handle IFDRational objects from TIFF metadata
@@ -537,7 +611,7 @@ class PrecisionMeasurementTool:
         self.ax.set_title(title, fontsize=10)
         
         # Auto-fit the image with some padding
-        padding = max(width, height) * 0.1  # 10% padding
+        padding = max(width, height) * 0.02  # 2% padding
         
         self.ax.set_xlim(-padding, width + padding)
         self.ax.set_ylim(height + padding, -padding)  # Inverted Y for image coordinates
@@ -902,157 +976,117 @@ class PrecisionMeasurementTool:
                     pass
             self._preview_lines.clear()
     
+    def _magnifier_scale(self):
+        """Effective magnification in display units per source pixel."""
+        mode = self.magnify_mode.get()
+        if mode != "Auto":
+            return float(mode.rstrip("x"))
+
+        scale = abs(self.ax.transData.get_matrix()[0, 0])
+        ratio = getattr(self.canvas, "device_pixel_ratio", 1)
+        scale /= ratio or 1
+        return max(1.0, min(3.0, scale * 2.0))
+
+    @staticmethod
+    def _magnifier_indices(center, size, scale):
+        offsets = np.arange(size) + 0.5 - size / 2.0
+        return np.floor(center + offsets / scale).astype(int)
+
     def _update_magnified_cursor(self, x, y):
-        """Update magnified cursor overlay showing zoomed region with crosshair.
-        
-        Args:
-            x: X coordinate in Cartesian space
-            y: Y coordinate in Cartesian space
-        """
-        try:
-            # Check if magnified cursor is enabled
-            if not self.magnified_cursor_enabled.get():
-                self._clear_magnified_cursor()
-                return
-            
-            if not self.measurement_engine.image:
-                return
-            
-            # Get image dimensions
-            image_array = np.array(self.measurement_engine.image)
-            img_height, img_width = image_array.shape[:2]
-            
-            # Check bounds
-            if x < 0 or x >= img_width or y < 0 or y >= img_height:
-                self._clear_magnified_cursor()
-                return
-            
-            # Only update if position changed significantly (avoid redundant redraws)
-            if (self.last_magnified_x is not None and self.last_magnified_y is not None):
-                dx = abs(x - self.last_magnified_x)
-                dy = abs(y - self.last_magnified_y)
-                if dx < 2 and dy < 2:  # Less than 2 pixel movement
-                    return
-            
-            self.last_magnified_x = x
-            self.last_magnified_y = y
-            
-            # Clear previous magnified cursor
+        """Render source pixels in the independent helper."""
+        if not self.magnified_cursor_enabled.get():
+            return
+
+        source = self.magnifier_source
+        if source is None or x is None or y is None:
+            return
+
+        height, width = source.shape[:2]
+
+        if not (0 <= x < width and 0 <= y < height):
             self._clear_magnified_cursor()
-            
-            # Calculate region to magnify
-            region_size = self.magnify_radius // self.magnify_zoom_factor
-            region_left = max(0, int(x - region_size // 2))
-            region_right = min(img_width, int(x + region_size // 2))
-            region_top = max(0, int(y - region_size // 2))
-            region_bottom = min(img_height, int(y + region_size // 2))
-            
-            # Extract region from image
-            magnified_image = image_array[region_top:region_bottom, region_left:region_right]
-            if magnified_image.size == 0:
-                return
-            
-            # Position magnified circle at bottom-right of image to avoid hiding cursor
-            # Note: Y-axis is inverted for images (0 at top, height at bottom)
-            xlim_max = self.ax.get_xlim()[1]
-            ylim_min = self.ax.get_ylim()[1]  # This is the top (0)
-            ylim_max = self.ax.get_ylim()[0]  # This is the bottom (height)
-            
-            circle_x = xlim_max - self.magnify_radius - 20  # 20px padding from right edge
-            circle_y = ylim_min + self.magnify_radius + 20  # 20px padding from top edge
-            
-            # Draw circle outline
-            circle = plt.Circle((circle_x, circle_y), self.magnify_radius, 
-                               fill=False, color='white', linewidth=2, zorder=100)
-            self.ax.add_patch(circle)
-            self.magnified_circle_patch = circle
-            
-            # Add subtle shadow circle behind for contrast
-            shadow = plt.Circle((circle_x, circle_y), self.magnify_radius, 
-                               fill=True, color='black', alpha=0.3, zorder=99)
-            self.ax.add_patch(shadow)
-            self.magnified_circle_patch_shadow = shadow
-            
-            # Display magnified image inside circle
-            # Scale the magnified region to fit the circle
-            extent = [circle_x - self.magnify_radius, circle_x + self.magnify_radius,
-                     circle_y + self.magnify_radius, circle_y - self.magnify_radius]
-            
-            img_patch = self.ax.imshow(magnified_image, extent=extent, 
-                                       zorder=100, interpolation='nearest')
-            self.magnified_image_patch = img_patch
-            
-            # Apply circular clipping mask to the image
-            from matplotlib.patches import Circle as CircleClip
-            circle_clip = CircleClip((circle_x, circle_y), self.magnify_radius, 
-                                     transform=self.ax.transData)
-            img_patch.set_clip_path(circle_clip)
-            
-            # Draw crosshair at center (exact click point)
-            crosshair_size = self.magnify_radius * 0.4  # Crosshair extends 40% of radius
-            
-            # Vertical line
-            line_v = self.ax.plot([circle_x, circle_x], 
-                                [circle_y - crosshair_size, circle_y + crosshair_size],
-                                color='white', linewidth=2, zorder=101, alpha=0.9)[0]
-            self.magnified_crosshair_lines.append(line_v)
-            
-            # Horizontal line
-            line_h = self.ax.plot([circle_x - crosshair_size, circle_x + crosshair_size],
-                                [circle_y, circle_y],
-                                color='white', linewidth=2, zorder=101, alpha=0.9)[0]
-            self.magnified_crosshair_lines.append(line_h)
-            
-            # Center dot (red for contrast)
-            dot = self.ax.plot(circle_x, circle_y, 'o', color='red', markersize=6, 
-                             zorder=102, markeredgewidth=0.5, markeredgecolor='white')[0]
-            self.magnified_crosshair_lines.append(dot)
-            
-            # Add coordinate label below circle
-            coord_text = f"({int(x)}, {int(y)})"
-            text = self.ax.text(circle_x, circle_y - self.magnify_radius - 15, coord_text,
-                              ha='center', va='top', color='white', fontsize=8,
-                              bbox=dict(boxstyle='round,pad=0.3', facecolor='black', alpha=0.7),
-                              zorder=102)
-            self.magnified_crosshair_lines.append(text)
-            
-            self.canvas.draw_idle()  # Use draw_idle for better performance
-        except Exception as e:
-            print(f"ERROR in _update_magnified_cursor: {e}")
-            import traceback
-            traceback.print_exc()
-            self._clear_magnified_cursor()
+            return
+
+        scale = self._magnifier_scale()
+        size = self.magnifier_size
+        key = (x, y, scale)
+
+        if key == self.last_magnifier_key:
+            return
+
+        xs = self._magnifier_indices(x, size, scale)
+        ys = self._magnifier_indices(y, size, scale)
+
+        valid = (
+            ((ys >= 0) & (ys < height))[:, None]
+            & ((xs >= 0) & (xs < width))[None, :]
+        )
+
+        region = source[np.ix_(
+            np.clip(ys, 0, height - 1),
+            np.clip(xs, 0, width - 1)
+        )]
+
+        rgba = self.magnifier_artist.to_rgba(
+            region, bytes=True
+        )
+        rgb = np.array(rgba[:, :, :3], copy=True)
+        rgb[~valid] = 68
+
+        self.magnifier_photo = ImageTk.PhotoImage(
+            Image.fromarray(rgb), master=self.root
+        )
+
+        c = self.magnifier_canvas
+        c.itemconfigure(
+            self.magnifier_item,
+            image=self.magnifier_photo
+        )
+        c.delete("crosshair")
+        mid = size // 2
+
+        for color, width in (("black", 3), ("white", 1)):
+            c.create_line(
+                mid - 40, mid, mid + 40, mid,
+                fill=color, width=width, tags="crosshair"
+            )
+            c.create_line(
+                mid, mid - 40, mid, mid + 40,
+                fill=color, width=width, tags="crosshair"
+            )
+            c.create_oval(
+                mid - 8, mid - 8, mid + 8, mid + 8,
+                outline=color, width=width, tags="crosshair"
+            )
+
+        c.create_oval(
+            mid - 2, mid - 2, mid + 2, mid + 2,
+            fill="red", outline="white", tags="crosshair"
+        )
+
+        self.magnifier_label.configure(
+            text=f"X: {x:.1f}  Y: {y:.1f}  |  {scale:.1f}x"
+        )
+
+        self.last_magnified_x = x
+        self.last_magnified_y = y
+        self.last_magnifier_key = key
     
     def _clear_magnified_cursor(self):
-        """Clear magnified cursor overlay."""
-        try:
-            # Remove circle patches
-            if self.magnified_circle_patch:
-                self.magnified_circle_patch.remove()
-                self.magnified_circle_patch = None
-            
-            if hasattr(self, 'magnified_circle_patch_shadow') and self.magnified_circle_patch_shadow:
-                self.magnified_circle_patch_shadow.remove()
-                self.magnified_circle_patch_shadow = None
-            
-            # Remove image patch
-            if self.magnified_image_patch:
-                self.magnified_image_patch.remove()
-                self.magnified_image_patch = None
-            
-            # Remove crosshair lines and text
-            for item in self.magnified_crosshair_lines:
-                if hasattr(item, 'remove'):
-                    try:
-                        item.remove()
-                    except:
-                        pass
-            self.magnified_crosshair_lines.clear()
-            
-            self.last_magnified_x = None
-            self.last_magnified_y = None
-        except:
-            pass
+        """Clear the helper without touching the main plot."""
+        if self.magnifier_photo is not None:
+            self.magnifier_canvas.itemconfigure(
+                self.magnifier_item, image=""
+            )
+            self.magnifier_canvas.delete("crosshair")
+            self.magnifier_label.configure(
+                text="Move over image"
+            )
+
+        self.magnifier_photo = None
+        self.last_magnified_x = None
+        self.last_magnified_y = None
+        self.last_magnifier_key = None
             
     def draw_measurement(self, measurement):
         """Draw a single measurement on the plot"""
@@ -1242,13 +1276,24 @@ class PrecisionMeasurementTool:
             self.load_image_into_plot()
     
     def _on_magnified_cursor_toggle(self):
-        """Handle magnified cursor toggle"""
-        if not self.magnified_cursor_enabled.get():
-            # Clear magnified cursor when disabled
+        """Toggle the panel without resetting the main zoom."""
+        if self.magnified_cursor_enabled.get():
+            self.magnifier_panel.pack(
+                side="right", fill="y", padx=(6, 0),
+                before=self.measurement_plot_frame
+            )
+        else:
             self._clear_magnified_cursor()
-            # Force redraw to show the cleared state
-            if self.measurement_engine.image:
-                self.load_image_into_plot()
+            self.magnifier_panel.pack_forget()
+
+    def _on_magnification_change(self, event=None):
+        self.last_magnifier_key = None
+
+        if self.last_magnified_x is not None:
+            self._update_magnified_cursor(
+                self.last_magnified_x,
+                self.last_magnified_y
+            )
     
     def change_default_line_color(self, event=None):
         """Change the default color for NEW measurements"""
