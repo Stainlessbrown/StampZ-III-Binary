@@ -83,13 +83,20 @@ def prepare_native_layer(image, image_path):
 
         aligned_path = record["alignment"]["path"]
 
-        aligned_image, _ = load_image(
-            aligned_path, display_only=True
-        )
+        from utils.self_contained_tiff import is_self_contained_tiff
 
-        aligned_image = prepare_aligned_image(
-            aligned_image, aligned_path
-        )
+        if is_self_contained_tiff(aligned_path):
+            from utils.portable_alignment_adapter import (
+                load_portable_aligned_image,
+            )
+            aligned_image, _ = load_portable_aligned_image(aligned_path)
+        else:
+            aligned_image, _ = load_image(
+                aligned_path, display_only=True
+            )
+            aligned_image = prepare_aligned_image(
+                aligned_image, aligned_path
+            )
 
         if not hasattr(aligned_image, "_stampz_alignment_record"):
             raise ValueError("Authenticated alignment unavailable")
