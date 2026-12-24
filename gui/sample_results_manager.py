@@ -3350,9 +3350,44 @@ class SampleResultsManager(tk.Frame):
 
         # Reauthenticate aligned images before creating a permanent audit.
         alignment_record = None
+        native_layer_record = None
         current_image = getattr(self, "current_image", None)
 
-        if current_image is not None and hasattr(
+        if current_image is not None and (
+            getattr(current_image, "_stampz_authenticated_native_layer", False)
+            or hasattr(current_image, "_stampz_native_layer_record")
+        ):
+            from utils.layer_provenance import read_layer_provenance
+            from utils.native_layer_source import (
+                load_authenticated_layer_source,
+            )
+
+            native_layer_record = read_layer_provenance(image_path)
+
+            if native_layer_record != getattr(
+                current_image, "_stampz_native_layer_record", None
+            ):
+                raise ValueError(
+                    "Native layer provenance changed during analysis"
+                )
+
+            if image_hash != native_layer_record["layer"]["sha256"]:
+                raise ValueError(
+                    "Native layer image hash changed during analysis"
+                )
+
+            alignment_record, _, _ = load_authenticated_layer_source(
+                native_layer_record["alignment"]["path"]
+            )
+
+            if alignment_record != getattr(
+                current_image, "_stampz_alignment_record", None
+            ):
+                raise ValueError(
+                    "Parent alignment provenance changed during analysis"
+                )
+
+        elif current_image is not None and hasattr(
             current_image, "_stampz_alignment_record"
         ):
             from utils.self_contained_tiff import is_self_contained_tiff
@@ -3466,6 +3501,13 @@ class SampleResultsManager(tk.Frame):
                 # preserves the complete verified acquisition-to-
                 # derivative relationship without changing legacy fields.
                 "alignment_provenance": alignment_record,
+
+                # Preserve authenticated segmentation identity and mask.
+                **(
+                    {"native_layer_provenance": native_layer_record}
+                    if native_layer_record is not None
+                    else {}
+                ),
 
                 "sampling_bit_depth": getattr(
                     self, "_audit_sampling_bit_depth", None
