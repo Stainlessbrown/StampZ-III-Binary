@@ -282,6 +282,10 @@ class ColorAnalysisDB:
             except sqlite3.OperationalError:
                 pass  # Column already exists
             
+            # Historical counts remain unknown (NULL).
+            if "sampled_pixel_count" not in {row[1] for row in conn.execute("PRAGMA table_info(color_measurements)")}:
+                conn.execute("ALTER TABLE color_measurements ADD COLUMN sampled_pixel_count INTEGER")
+
             # Index for faster queries
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_set_point 
@@ -335,7 +339,8 @@ class ColorAnalysisDB:
         rgb_b_stddev: Optional[float] = None,
         lab_l_stddev: Optional[float] = None,
         lab_a_stddev: Optional[float] = None,
-        lab_b_stddev: Optional[float] = None
+        lab_b_stddev: Optional[float] = None,
+        sampled_pixel_count: Optional[int] = None
     ) -> bool:
         """Save a color measurement with deduplication.
         
@@ -373,13 +378,14 @@ class ColorAnalysisDB:
                                 measurement_date = datetime('now', 'localtime'),
                                 notes = ?,
                                 rgb_r_stddev = ?, rgb_g_stddev = ?, rgb_b_stddev = ?,
-                                lab_l_stddev = ?, lab_a_stddev = ?, lab_b_stddev = ?
+                                lab_l_stddev = ?, lab_a_stddev = ?, lab_b_stddev = ?,
+                                sampled_pixel_count = ?
                             WHERE set_id = ? AND coordinate_point = ?
                         """, (
                             x_pos, y_pos, l_value, a_value, b_value,
                             rgb_r, rgb_g, rgb_b, sample_type, sample_size, sample_anchor,
                             notes, rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                            lab_l_stddev, lab_a_stddev, lab_b_stddev,
+                            lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count,
                             set_id, coordinate_point
                         ))
                         print(f"Updated existing measurement for point {coordinate_point}")
@@ -391,14 +397,14 @@ class ColorAnalysisDB:
                                 l_value, a_value, b_value, rgb_r, rgb_g, rgb_b,
                                 sample_type, sample_size, sample_anchor, notes,
                                 rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                                lab_l_stddev, lab_a_stddev, lab_b_stddev
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, (
                             set_id, coordinate_point, x_pos, y_pos,
                             l_value, a_value, b_value, rgb_r, rgb_g, rgb_b,
                             sample_type, sample_size, sample_anchor, notes,
                             rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                            lab_l_stddev, lab_a_stddev, lab_b_stddev
+                            lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count
                         ))
                         print(f"Inserted new measurement for set {set_id} point {coordinate_point}")
                 else:
@@ -409,14 +415,14 @@ class ColorAnalysisDB:
                             l_value, a_value, b_value, rgb_r, rgb_g, rgb_b,
                             sample_type, sample_size, sample_anchor, notes,
                             rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                            lab_l_stddev, lab_a_stddev, lab_b_stddev
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
                         set_id, coordinate_point, x_pos, y_pos,
                         l_value, a_value, b_value, rgb_r, rgb_g, rgb_b,
                         sample_type, sample_size, sample_anchor, notes,
                         rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                        lab_l_stddev, lab_a_stddev, lab_b_stddev
+                        lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count
                     ))
                     
                 return True
@@ -454,9 +460,9 @@ class ColorAnalysisDB:
                 columns = [row[1] for row in cursor.fetchall()]
                 has_averaged_columns = all(col in columns for col in ['is_averaged', 'source_samples_count', 'source_sample_ids'])
                 
+                # Historical databases may not have pixel counts.
+                pixels_sql = "m.sampled_pixel_count" if "sampled_pixel_count" in columns else "NULL"
                 if has_averaged_columns:
-                    # Historical AVG databases may not have pixel totals.
-                    pixels_sql = "m.sampled_pixel_count" if "sampled_pixel_count" in columns else "NULL"
                     # Query with averaged columns (for averaged databases) - INCLUDE Plot_3D columns
                     cursor = conn.execute(f"""
                         SELECT 
@@ -513,7 +519,7 @@ class ColorAnalysisDB:
                         })
                 else:
                     # Query without averaged columns (for main databases) - include all Plot_3D columns
-                    cursor = conn.execute("""
+                    cursor = conn.execute(f"""
                         SELECT 
                             m.id, m.set_id, s.image_name, m.measurement_date,
                             m.coordinate_point, m.x_position, m.y_position,
@@ -522,7 +528,8 @@ class ColorAnalysisDB:
                             m.sample_type, m.sample_size, m.sample_anchor,
                             m.notes, m.marker_preference, m.color_preference,
                             m.cluster_id, m.delta_e, m.centroid_x, m.centroid_y, m.centroid_z,
-                            m.sphere_color, m.sphere_radius, m.trendline_valid, m.data_source
+                            m.sphere_color, m.sphere_radius, m.trendline_valid, m.data_source,
+                            {pixels_sql}
                         FROM color_measurements m
                         JOIN measurement_sets s ON m.set_id = s.set_id
                         ORDER BY m.id
@@ -561,7 +568,8 @@ class ColorAnalysisDB:
                             'data_source': row[27] if len(row) > 27 and row[27] else 'stampz',
                             'is_averaged': False,  # Main DB only contains individual measurements
                             'source_samples_count': None,
-                            'source_sample_ids': None
+                            'source_sample_ids': None,
+                            'sampled_pixel_count': row[28]
                         })
                 
                 return measurements

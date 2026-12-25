@@ -46,6 +46,8 @@ def prepare_individual_schema(conn, schema="individual"):
 
     # Match the additional columns used by the audit measurement writer.
     columns = {
+        # Actual contributing native pixels (NULL for historical measurements).
+        "sampled_pixel_count": "INTEGER",
         # Analytical variability
         "rgb_r_stddev": "REAL",
         "rgb_g_stddev": "REAL",

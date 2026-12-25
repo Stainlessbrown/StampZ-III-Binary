@@ -3297,6 +3297,7 @@ class SampleResultsManager(tk.Frame):
                         lab_l_stddev=m.get('lab_l_stddev'),
                         lab_a_stddev=m.get('lab_a_stddev'),
                         lab_b_stddev=m.get('lab_b_stddev'),
+                        sampled_pixel_count=m.get('sampled_pixel_count'),
                     )
                     if not saved:
                         success_individual = False

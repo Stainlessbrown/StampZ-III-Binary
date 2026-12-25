@@ -338,8 +338,8 @@ def insert_audit_individual_samples(conn, set_id, samples, schema="individual"):
                 rgb_r, rgb_g, rgb_b,
                 sample_type, sample_size, sample_anchor, notes,
                 rgb_r_stddev, rgb_g_stddev, rgb_b_stddev,
-                lab_l_stddev, lab_a_stddev, lab_b_stddev
-            ) VALUES ({",".join(["?"] * 20)})
+                lab_l_stddev, lab_a_stddev, lab_b_stddev, sampled_pixel_count
+            ) VALUES ({",".join(["?"] * 21)})
             """,
             (
                 set_id, sample["index"], position[0], position[1],
@@ -349,6 +349,7 @@ def insert_audit_individual_samples(conn, set_id, samples, schema="individual"):
                 sample["anchor"], "Audit analytical sample",
                 rgb_sd[0], rgb_sd[1], rgb_sd[2],
                 lab_sd[0], lab_sd[1], lab_sd[2],
+                sample.get("sampled_pixel_count"),
             ),
         )
         count += 1

@@ -143,7 +143,8 @@ class DatabaseViewer:
             "y_pos": False,            # Hidden by default
             "shape": False,            # Hidden by default
             "size": False,             # Hidden by default
-            "notes": False             # Hidden by default
+            "notes": False,            # Hidden by default
+            "sampled_pixel_count": self._load_sampled_pixels_pref()
         }
         
         self._create_widgets()
@@ -282,7 +283,7 @@ class DatabaseViewer:
         columns = [
             "set_id", "image_name", "measurement_date", "point", "l_value", "a_value", "b_value",
             "rgb_r", "rgb_g", "rgb_b", "x_pos", "y_pos",
-            "shape", "size", "notes"
+            "shape", "size", "notes", "sampled_pixel_count"
         ]
         
         self.tree["columns"] = columns
@@ -304,7 +305,8 @@ class DatabaseViewer:
             "y_pos": ("Y", 30),
             "shape": ("Shape", 40),
             "size": ("Size", 20),
-            "notes": ("Notes", 640)
+            "notes": ("Notes", 640),
+            "sampled_pixel_count": ("Sampled Pixels", 110)
         }
         
         for col, (heading, width) in self.column_configs.items():
@@ -325,6 +327,25 @@ class DatabaseViewer:
     # --------------------------------------------------------------- #
     # Workspace filter helpers
     # --------------------------------------------------------------- #
+
+    _SAMPLED_PIXELS_PREF_KEY = "database_viewer_show_sampled_pixels"
+
+    def _load_sampled_pixels_pref(self) -> bool:
+        """Show sampled pixels by default; remember the user's choice."""
+        try:
+            from utils.user_preferences import get_preferences_manager
+            return bool(get_preferences_manager().get(self._SAMPLED_PIXELS_PREF_KEY, True))
+        except Exception:
+            return True
+
+    def _save_sampled_pixels_pref(self, value: bool) -> None:
+        """Persist the individual sample column preference across sessions."""
+        try:
+            from utils.user_preferences import get_preferences_manager
+            if not get_preferences_manager().set(self._SAMPLED_PIXELS_PREF_KEY, bool(value)):
+                print("DEBUG: Could not persist sampled pixels preference")
+        except Exception as e:
+            print(f"DEBUG: Could not persist sampled pixels preference: {e}")
 
     _WORKSPACE_FILTER_PREF_KEY = "database_viewer_show_workspace_only"
 
@@ -664,7 +685,7 @@ class DatabaseViewer:
         # Define columns list at class level for consistent reference
         columns = [
             "set_id", "image_name", "measurement_date", "point", "l_value", "a_value", "b_value",
-            "rgb_r", "rgb_g", "rgb_b", "x_pos", "y_pos", "shape", "size", "notes"
+            "rgb_r", "rgb_g", "rgb_b", "x_pos", "y_pos", "shape", "size", "notes", "sampled_pixel_count"
         ]
         
         field_map = {
@@ -756,7 +777,8 @@ class DatabaseViewer:
                         (measurement.get('sampled_pixel_count') if measurement.get('sampled_pixel_count') is not None else '—')
                         if self._show_avg_pixels else measurement.get('sample_type', ''),  # shape/pixels column
                         measurement.get('sample_size', ''),      # size column
-                        measurement.get('notes', '')             # notes column
+                        measurement.get('notes', ''),            # notes column
+                        measurement.get('sampled_pixel_count') if measurement.get('sampled_pixel_count') is not None else '—'
                     ]
                     # Use measurement ID as the item ID for easier deletion
                     item_id = measurement.get('id', '')
@@ -806,7 +828,8 @@ class DatabaseViewer:
                             "",
                             "",  # No shape
                             "",  # No size
-                            color[12] if color[12] else ""  # notes
+                            color[12] if color[12] else "",  # notes
+                            ""  # No sampled pixel count
                         ]
                         self._all_tree_items.append(self.tree.insert('', 'end', values=values))
                     
@@ -2026,7 +2049,7 @@ class DatabaseViewer:
                     'x_position', 'y_position',
                     'sample_type', 'sample_size', 'sample_anchor',
                     'notes', 'is_averaged',
-                ] + stddev_headers
+                ] + stddev_headers + ['sampled_pixel_count']
             else:
                 headers = [
                     'id', 'set_id', 'image_name', 'measurement_date', 'coordinate_point',
@@ -2034,7 +2057,7 @@ class DatabaseViewer:
                     'x_position', 'y_position',
                     'sample_type', 'sample_size', 'sample_anchor',
                     'notes', 'is_averaged',
-                ] + stddev_headers
+                ] + stddev_headers + ['sampled_pixel_count']
             
             with open(filepath, 'w', newline='', encoding='utf-8') as csvfile:
                 writer = csv.writer(csvfile)
@@ -2106,7 +2129,7 @@ class DatabaseViewer:
                             measurement.get('sample_anchor', ''),
                             measurement.get('notes', ''),
                             measurement.get('is_averaged', ''),
-                        ] + stddev_cells
+                        ] + stddev_cells + [_sd('sampled_pixel_count')]
                     else:
                         # Export raw values
                         row = [
@@ -2128,7 +2151,7 @@ class DatabaseViewer:
                             measurement.get('sample_anchor', ''),
                             measurement.get('notes', ''),
                             measurement.get('is_averaged', ''),
-                        ] + stddev_cells
+                        ] + stddev_cells + [_sd('sampled_pixel_count')]
                     
                     writer.writerow(row)
             
@@ -2459,6 +2482,7 @@ class DatabaseViewer:
                             lab_l_stddev=_opt_float(row.get('lab_l_stddev')),
                             lab_a_stddev=_opt_float(row.get('lab_a_stddev')),
                             lab_b_stddev=_opt_float(row.get('lab_b_stddev')),
+                            sampled_pixel_count=int(row['sampled_pixel_count']) if (row.get('sampled_pixel_count') or '').strip() else None,
                         )
                         
                         if success:
@@ -2897,6 +2921,7 @@ class DatabaseViewer:
     def _set_average_pixels_column(self, enabled):
         """Reuse the Shape column in AVG views without changing ordinary views."""
         if enabled == self._show_avg_pixels:
+            self._update_displayed_columns()
             return
         if enabled:
             self._ordinary_shape_visible = self.column_visibility["shape"]
@@ -2913,6 +2938,8 @@ class DatabaseViewer:
         # Build list of visible columns in order
         visible_cols = []
         for col in self.tree["columns"]:
+            if col == "sampled_pixel_count" and (self._show_avg_pixels or self.data_source.get() != "color_analysis"):
+                continue  # AVG already displays its total in the Pixels column.
             if self.column_visibility.get(col, True):  # Default to True if not in dict
                 visible_cols.append(col)
         
@@ -2972,9 +2999,12 @@ class DatabaseViewer:
             "y_pos": "Y Position",
             "shape": "Pixels" if self._show_avg_pixels else "Shape Type",
             "size": "Sample Size",
-            "notes": "Notes"
+            "notes": "Notes",
+            "sampled_pixel_count": "Sampled Pixels"
         }
         
+        if self._show_avg_pixels or self.data_source.get() != "color_analysis":
+            column_labels.pop("sampled_pixel_count")
         for col, label in column_labels.items():
             checkbox_vars[col] = tk.BooleanVar(value=self.column_visibility[col])
             ttk.Checkbutton(
@@ -2995,6 +3025,8 @@ class DatabaseViewer:
             # Update visibility settings
             for col, var in checkbox_vars.items():
                 self.column_visibility[col] = var.get()
+            if "sampled_pixel_count" in checkbox_vars:
+                self._save_sampled_pixels_pref(self.column_visibility["sampled_pixel_count"])
             
             # Update displayed columns in treeview
             self._update_displayed_columns()
@@ -3004,7 +3036,7 @@ class DatabaseViewer:
         def reset_defaults():
             # Reset to default visibility
             for col in checkbox_vars.keys():
-                if col in ["l_value", "a_value", "b_value", "rgb_r", "rgb_g", "rgb_b", "image_name"] or (col == "shape" and self._show_avg_pixels):
+                if col in ["l_value", "a_value", "b_value", "rgb_r", "rgb_g", "rgb_b", "image_name", "sampled_pixel_count"] or (col == "shape" and self._show_avg_pixels):
                     checkbox_vars[col].set(True)
                 else:
                     checkbox_vars[col].set(False)
