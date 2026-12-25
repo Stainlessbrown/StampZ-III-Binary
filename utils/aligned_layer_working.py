@@ -32,4 +32,13 @@ def create_aligned_working_layer(aligned_image, layer_mask):
 
     result = Image.fromarray(rgba, "RGBA")
 
+    # Preserve display encoding without altering RGB pixels.
+    encoding = getattr(
+        aligned_image,
+        "_stampz_display_encoding",
+        getattr(aligned_image, "_stampz_16bit_encoding", None),
+    )
+    if encoding is not None:
+        result._stampz_display_encoding = encoding
+
     return result
