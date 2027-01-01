@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from utils.reference_target_catalog import CATALOG
+from utils.reference_target_acquisition import ScannerAcquisition, SCANNER_MODES, LINEAR_MODE
 from utils.reference_target_validation import run_bundled_validation, write_validation_report
 
 
@@ -36,14 +37,18 @@ class ReferenceTargetDialog(tk.Toplevel):
             saved = {}
         label = saved.get("target_label")
         self.target = tk.StringVar(self, label if isinstance(label, str) and label in CATALOG else next(iter(CATALOG)))
+        mode = saved.get("acquisition_mode")
+        self.mode = tk.StringVar(self, mode if isinstance(mode,str) and mode in SCANNER_MODES else LINEAR_MODE)
+        self.dpi = tk.StringVar(self, str(saved.get("dpi",1200)))
+        self.confirmed = tk.BooleanVar(self, False)
         self.profile = tk.StringVar(self, self._existing(saved.get("profile")) or self._existing(active))
         self.scan_label = tk.StringVar(self, "No scans selected")
-        self.status = tk.StringVar(self, "Select a reference target, V600 standard profile and scan(s).")
-        self.context = tk.StringVar(self, "V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
+        self.status = tk.StringVar(self, "Select a target, matching standard profile and original scanner TIFF(s).")
+        self.context = tk.StringVar(self, "Original RGB8/RGB16 scanner TIFFs. Comparison to a V600 reference, not CR30.")
         frame = ttk.Frame(self, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(7, weight=1)
+        frame.rowconfigure(10, weight=1)
         self.controls = []
         ttk.Label(frame, text="Reference target").grid(row=0, column=0, sticky="w", pady=4)
         self.target_selector = ttk.Combobox(frame, textvariable=self.target, values=tuple(CATALOG), state="readonly")
@@ -59,23 +64,34 @@ class ReferenceTargetDialog(tk.Toplevel):
             btn = ttk.Button(frame, text="Choose…", command=command)
             btn.grid(row=i, column=2)
             self.controls.append(btn)
+        ttk.Label(frame,text="Acquisition type").grid(row=3,column=0,sticky="w",pady=4)
+        self.mode_selector = ttk.Combobox(frame,textvariable=self.mode,values=tuple(SCANNER_MODES),state="readonly")
+        self.mode_selector.grid(row=3,column=1,columnspan=2,sticky="ew",padx=(8,0))
+        self.mode_selector.bind("<<ComboboxSelected>>",lambda event:self._input_changed())
+        ttk.Label(frame,text="Acquisition DPI").grid(row=4,column=0,sticky="w",pady=4)
+        self.dpi_selector=ttk.Combobox(frame,textvariable=self.dpi,values=("600","800","1200","2400"),state="normal",width=10)
+        self.dpi_selector.grid(row=4,column=1,sticky="w",padx=8)
+        self.dpi.trace_add("write",lambda *_: self._input_changed())
+        self.confirm_button=ttk.Checkbutton(frame,variable=self.confirmed,
+            text="Device, software/version, settings and encoding match selected calibration profile")
+        self.confirm_button.grid(row=5,column=0,columnspan=3,sticky="w",pady=4)
         ttk.Label(frame, textvariable=self.context, wraplength=650).grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(10, 4))
+            row=6, column=0, columnspan=3, sticky="w", pady=(10, 4))
         actions = ttk.Frame(frame)
-        actions.grid(row=5, column=0, columnspan=3, sticky="ew", pady=6)
+        actions.grid(row=7, column=0, columnspan=3, sticky="ew", pady=6)
         self.run_button = ttk.Button(actions, text="Run Validation", command=self.run)
         self.run_button.pack(side="left")
         self.save_button = ttk.Button(actions, text="Export Report…", command=self.export, state="disabled")
         self.save_button.pack(side="left", padx=8)
         ttk.Button(actions, text="Close", command=self.close).pack(side="right")
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
-        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+        self.progress.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(0, 5))
         notebook = ttk.Notebook(frame)
-        notebook.grid(row=7, column=0, columnspan=3, sticky="nsew")
+        notebook.grid(row=10, column=0, columnspan=3, sticky="nsew")
         self.tree = self._make_table(notebook, "Against reference", "Scan")
         self.within_tree = self._make_table(notebook, "Within-device repeatability", "Scan pair")
         ttk.Label(frame, textvariable=self.status, wraplength=650).grid(
-            row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            row=11, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
     @staticmethod
     def _make_table(notebook, title, image_label):
@@ -115,24 +131,28 @@ class ReferenceTargetDialog(tk.Toplevel):
             tree.delete(*tree.get_children())
         self.save_button.configure(state="disabled")
         self.status.set("Ready to validate when all inputs are selected.")
-        self.context.set("V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
+        self.context.set("Original RGB8/RGB16 scanner TIFFs. Comparison to a V600 reference, not CR30.")
+
+    def _input_changed(self):
+        self.confirmed.set(False)
+        self._reset_results()
 
     def choose_profile(self):
-        path = self._choose_json("Select V600 standard calibration profile", self.profile.get())
+        path = self._choose_json("Select standard scanner calibration profile", self.profile.get())
         if path:
             self.profile.set(path)
-            self._reset_results()
+            self._input_changed()
 
     def choose_scans(self):
         initial = str(Path(self.scans[0]).parent) if self.scans else str(Path.home())
         if not self.scans and self.prefs:
             initial = self.prefs.get_last_open_directory() or initial
-        paths = filedialog.askopenfilenames(parent=self, title="Select original RGB16 repeat scan(s)",
+        paths = filedialog.askopenfilenames(parent=self, title="Select original scanner TIFF(s)",
                                            initialdir=initial, filetypes=[("TIFF files", ("*.tif", "*.tiff"))])
         if paths:
             self.scans = tuple(paths)
             self.scan_label.set(f"{len(paths)} selected: " + ", ".join(Path(p).name for p in paths))
-            self._reset_results()
+            self._input_changed()
 
     def run(self):
         if self.busy:
@@ -142,18 +162,24 @@ class ReferenceTargetDialog(tk.Toplevel):
         if not all((target, profile, scans)):
             messagebox.showwarning("Missing input", "Select a target, profile and at least one scan.", parent=self)
             return
+        try:
+            acquisition=ScannerAcquisition(self.mode.get(),int(self.dpi.get()),bool(self.confirmed.get()))
+        except (ValueError,TypeError) as exc:
+            messagebox.showwarning("Acquisition configuration",str(exc),parent=self)
+            return
         self._reset_results()
         self.busy = True
         for btn in self.controls + [self.run_button]:
             btn.configure(state="disabled")
-        self.target_selector.configure(state="disabled")
+        for control in (self.target_selector,self.mode_selector,self.dpi_selector,self.confirm_button):
+            control.configure(state="disabled")
         self.progress.start(12)
         self.status.set("Checking target and baseline…")
 
         def worker():
             try:
                 result = run_bundled_validation(target, scans, profile,
-                                        progress=lambda s: self.events.put(("progress", s)))
+                                        progress=lambda s: self.events.put(("progress", s)), acquisition=acquisition)
                 self.events.put(("result", result))
             except Exception as exc:
                 self.events.put(("error", f"{type(exc).__name__}: {exc}"))
@@ -171,6 +197,9 @@ class ReferenceTargetDialog(tk.Toplevel):
                 self.busy = False
                 self.progress.stop()
                 self.target_selector.configure(state="readonly")
+                self.mode_selector.configure(state="readonly")
+                self.dpi_selector.configure(state="normal")
+                self.confirm_button.configure(state="normal")
                 for btn in self.controls + [self.run_button]:
                     btn.configure(state="normal")
                 if kind == "error":
@@ -198,7 +227,8 @@ class ReferenceTargetDialog(tk.Toplevel):
                 self.save_button.configure(state="normal")
                 try:
                     if self.prefs and self.prefs.get_remember_directories():
-                        self.prefs.set(self.PREF_KEY, {"target_label": self.target.get(), "profile": self.profile.get()})
+                        self.prefs.set(self.PREF_KEY, {"target_label": self.target.get(), "profile": self.profile.get(),
+                                                       "acquisition_mode":self.mode.get(),"dpi":self.dpi.get()})
                 except Exception:
                     pass  # Preference persistence must not invalidate analytical results.
                 return

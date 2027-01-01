@@ -223,7 +223,7 @@ jobs:
   cleanup:
     needs: build
     runs-on: ubuntu-24.04
-    if: ${{ always() && github.ref != 'refs/heads/feature/camera-raw-linear-display' }}
+    if: ${{ always() && github.ref != 'refs/heads/feature/camera-raw-linear-display' && github.ref != 'refs/heads/research/sem001-reference-target' }}
     permissions:
       actions: write
     steps:

@@ -108,14 +108,20 @@ def compare_scan(rows, baseline_rows, level, threshold=STANDARD_THRESHOLD):
     return result, summary
 
 
-def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, progress=None, expected_hashes=None):
+def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, progress=None, expected_hashes=None, acquisition=None):
     """No master TIFF needed, no profile activation or database writes."""
     definition, baseline, definition_sha, baseline_sha = load_reference(definition_path, baseline_path, expected_hashes=expected_hashes)
     count = verify_master_geometry(definition)
     calibration, profile_sha = load_standard_profile(profile_path)
-    _require(profile_sha == baseline["profile_sha256"] or
-             "v600" in (str(calibration.profile_name) + " " + str(calibration.scanner_info)).lower(),
-             "Select a standard V600 profile; other scanner profiles are not yet supported")
+    if acquisition is None:
+        # Retain the original experimental API, with its original limited scope.
+        _require(profile_sha == baseline["profile_sha256"] or
+                 "v600" in (str(calibration.profile_name) + " " + str(calibration.scanner_info)).lower(),
+                 "Use a declared scanner acquisition for other devices")
+    elif profile_sha == baseline["profile_sha256"]:
+        _require(acquisition.encoding == "linear" and acquisition.bit_depth == 16
+                 and acquisition.dpi == definition["master"]["dpi"],
+                 "The baseline profile was verified with linear RGB16 at the master resolution")
     paths = [Path(p) for p in scan_paths]
     _require(bool(paths), "Select at least one scan")
     markers, averages, summary, sources = [], [], [], []
@@ -127,11 +133,22 @@ def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, 
         _require(before != baseline["master_sha256"], "Select a repeat scan, not the baseline master")
         _require(before not in seen_hashes, "Duplicate scan acquisition")
         seen_hashes.add(before)
-        reg = register_scan(definition, path)
-        _require(sha256_file(path) == before, "Source changed during registration")
-        _require(reg["status"] == "CANDIDATE",
-                 f"{path.name}: registration requires review: {reg.get('flags', [])}")
-        rows, avg, info = analyze_scan(definition, path, reg, calibration, profile_sha, index)
+        if acquisition is None:
+            reg = register_scan(definition, path)
+            _require(sha256_file(path) == before, "Source changed during registration")
+            _require(reg["status"] == "CANDIDATE",
+                     f"{path.name}: registration requires review: {reg.get('flags', [])}")
+            rows, avg, info = analyze_scan(definition, path, reg, calibration, profile_sha, index)
+        else:
+            from .reference_target_acquisition import analyze_scanner
+            rows, avg, info = analyze_scanner(definition, path, acquisition, calibration, profile_sha, index, before)
+            # Reject known acquisition changes within a session; absent metadata
+            # remains explicitly covered by the user's calibration confirmation.
+            for previous in sources:
+                for field in ("make", "model", "software", "icc_description"):
+                    _require(not previous.get(field) or not info.get(field) or
+                             previous[field] == info[field],
+                             f"Acquisition metadata differs between scans: {field}")
         _require(info["sha256"] == before and len(rows) == count, "Incomplete or changed source")
         m, ms = compare_scan(rows, baseline["markers"], "Marker")
         a, aas = compare_scan(avg, baseline["averages"], "Stamp average")
@@ -155,6 +172,16 @@ def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, 
         "interpretation": "Agreement with a V600 analytical reference, not CR30 accuracy. "
                           "OFF and ON are separate comparisons; profile differences may affect ON.",
     }
+    if acquisition is not None:
+        provenance.update(
+            acquisition_mode=acquisition.mode, acquisition_bit_depth=acquisition.bit_depth,
+            acquisition_encoding=acquisition.encoding, acquisition_declared_dpi=acquisition.dpi,
+            calibration_settings_match_confirmed=acquisition.confirmed,
+            method=("Native RGB16 linear, per-pixel StampZ gamma16 then encoded RGB mean"
+                    if acquisition.encoding == "linear" else
+                    "Native encoded RGB" + str(acquisition.bit_depth) + ", mean RGB scaled to 0–255")
+                   + "; existing StampZ OFF and standard ON Lab; equal-marker averages; DeltaE00.",
+        )
     return markers, averages, summary, provenance
 
 
@@ -207,12 +234,12 @@ def compare_within_device(rows, level):
     return details, summary
 
 
-def run_bundled_validation(label, scan_paths, profile_path, *, progress=None):
+def run_bundled_validation(label, scan_paths, profile_path, *, progress=None, acquisition=None):
     from .reference_target_catalog import resolve_reference
 
     target, baseline, expected = resolve_reference(label)
     markers, averages, summary, provenance = run_validation(
-        target, baseline, scan_paths, profile_path, progress=progress, expected_hashes=expected)
+        target, baseline, scan_paths, profile_path, progress=progress, expected_hashes=expected, acquisition=acquisition)
     if progress:
         progress("Calculating within-device repeatability…")
     marker_pairs, marker_summary = compare_within_device(markers, "Marker")

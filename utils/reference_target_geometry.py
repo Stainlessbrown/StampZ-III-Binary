@@ -134,7 +134,7 @@ def _fit_similarity(src, dst):
     return _matrix([[u,-v,tx],[v,u,ty]])
 
 
-def registration_from_markers(definition, found, scan_size):
+def registration_from_markers(definition, found, scan_size, *, expected_scale=1.0):
     """Fit scan -> master from four complete marker quadrilaterals."""
     w,h = _size(list(scan_size))
     reg = definition["registration"]
@@ -168,7 +168,8 @@ def registration_from_markers(definition, found, scan_size):
     flags = []
     if rms > lim["corner_rms_px"]: flags.append("corner RMS")
     if max(holdout.values()) > lim["holdout_rms_px"]: flags.append("holdout RMS")
-    if not lim["scale_min"] <= scale <= lim["scale_max"]: flags.append("scale")
+    _require(np.isfinite(expected_scale) and expected_scale > 0, "Invalid expected scale")
+    if not lim["scale_min"] <= scale / expected_scale <= lim["scale_max"]: flags.append("scale")
     if abs(rotation) > lim["abs_rotation_degrees"]: flags.append("rotation")
     return {"status":"REVIEW" if flags else "CANDIDATE", "flags":flags,
             "scan_size":[w,h], "scan_to_master":H.tolist(), "scale":scale,
