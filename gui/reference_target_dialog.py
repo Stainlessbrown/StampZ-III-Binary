@@ -1,0 +1,221 @@
+"""Independent reference target validation window; no changes to active analysis."""
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from utils.reference_target_validation import run_validation, write_validation_report
+
+
+class ReferenceTargetDialog(tk.Toplevel):
+    PREF_KEY = "reference_target_last_selection"
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Reference Targets — Validation")
+        self.minsize(700, 460)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.busy = False
+        self.result = None
+        self.events = Queue()
+        self.scans = ()
+        self.prefs = None
+        saved = {}
+        active = ""
+        try:
+            from utils.user_preferences import get_preferences_manager
+            self.prefs = get_preferences_manager()
+            active = self.prefs.preferences.calibration_prefs.active_profile_path
+            if self.prefs.get_remember_directories():
+                saved = self.prefs.get(self.PREF_KEY, {})
+                if not isinstance(saved, dict):
+                    saved = {}
+        except Exception:
+            saved = {}
+        self.target = tk.StringVar(self, self._existing(saved.get("target")))
+        self.baseline = tk.StringVar(self, self._existing(saved.get("baseline")))
+        self.profile = tk.StringVar(self, self._existing(saved.get("profile")) or self._existing(active))
+        self.scan_label = tk.StringVar(self, "No scans selected")
+        self.status = tk.StringVar(self, "Select a target, baseline, V600 standard profile and scan(s).")
+        self.context = tk.StringVar(self, "V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
+        frame = ttk.Frame(self, padding=12)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(7, weight=1)
+        self.controls = []
+        for i, (label, variable, command) in enumerate((
+            ("Target definition", self.target, self.choose_target),
+            ("Analytical baseline", self.baseline, self.choose_baseline),
+            ("Standard calibration", self.profile, self.choose_profile),
+            ("Repeat scan(s)", self.scan_label, self.choose_scans),
+        )):
+            ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", pady=4)
+            ttk.Entry(frame, textvariable=variable, state="readonly").grid(
+                row=i, column=1, sticky="ew", padx=8)
+            btn = ttk.Button(frame, text="Choose…", command=command)
+            btn.grid(row=i, column=2)
+            self.controls.append(btn)
+        ttk.Label(frame, textvariable=self.context, wraplength=650).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(10, 4))
+        actions = ttk.Frame(frame)
+        actions.grid(row=5, column=0, columnspan=3, sticky="ew", pady=6)
+        self.run_button = ttk.Button(actions, text="Run Validation", command=self.run)
+        self.run_button.pack(side="left")
+        self.save_button = ttk.Button(actions, text="Export Report…", command=self.export, state="disabled")
+        self.save_button.pack(side="left", padx=8)
+        ttk.Button(actions, text="Close", command=self.close).pack(side="right")
+        self.progress = ttk.Progressbar(frame, mode="indeterminate")
+        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(0, 5))
+        table = ttk.Frame(frame)
+        table.grid(row=7, column=0, columnspan=3, sticky="nsew")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(table, columns=("image", "level", "mode", "mean", "max", "within"),
+                                 show="headings", height=12)
+        for col, label, width in (
+            ("image", "Scan", 220), ("level", "Level", 100), ("mode", "Cal.", 48),
+            ("mean", "Mean ΔE00", 90), ("max", "Max ΔE00", 90), ("within", "≤ 1.15", 84),
+        ):
+            self.tree.heading(col, text=label)
+            self.tree.column(col, width=width, minwidth=width, stretch=col == "image")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=scroll.set)
+        horizontal = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(xscrollcommand=horizontal.set)
+        ttk.Label(frame, textvariable=self.status, wraplength=650).grid(
+            row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    @staticmethod
+    def _existing(value):
+        return value if isinstance(value, str) and value and Path(value).is_file() else ""
+
+    def _choose_json(self, title, current=""):
+        initial = str(Path(current).parent) if current else str(Path.home())
+        return filedialog.askopenfilename(parent=self, title=title, initialdir=initial,
+                                          filetypes=[("JSON files", "*.json")])
+
+    def _reset_results(self):
+        self.result = None
+        self.tree.delete(*self.tree.get_children())
+        self.save_button.configure(state="disabled")
+        self.status.set("Ready to validate when all inputs are selected.")
+        self.context.set("V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
+
+    def choose_target(self):
+        path = self._choose_json("Select reference target definition", self.target.get())
+        if path:
+            self.target.set(path)
+            self.baseline.set("")
+            # The matching baseline is still checksum-verified when running.
+            candidate = Path(path).with_name(Path(path).name.replace("_Target_", "_Baseline_"))
+            if candidate != Path(path) and candidate.is_file():
+                self.baseline.set(str(candidate))
+            self._reset_results()
+
+    def choose_baseline(self):
+        path = self._choose_json("Select analytical baseline", self.baseline.get() or self.target.get())
+        if path:
+            self.baseline.set(path)
+            self._reset_results()
+
+    def choose_profile(self):
+        path = self._choose_json("Select V600 standard calibration profile", self.profile.get())
+        if path:
+            self.profile.set(path)
+            self._reset_results()
+
+    def choose_scans(self):
+        initial = str(Path(self.scans[0]).parent) if self.scans else (
+            str(Path(self.target.get()).parent) if self.target.get() else str(Path.home()))
+        paths = filedialog.askopenfilenames(parent=self, title="Select original RGB16 repeat scan(s)",
+                                           initialdir=initial, filetypes=[("TIFF files", ("*.tif", "*.tiff"))])
+        if paths:
+            self.scans = tuple(paths)
+            self.scan_label.set(f"{len(paths)} selected: " + ", ".join(Path(p).name for p in paths))
+            self._reset_results()
+
+    def run(self):
+        if self.busy:
+            return
+        target, baseline, profile = self.target.get(), self.baseline.get(), self.profile.get()
+        if not all((target, baseline, profile, self.scans)):
+            messagebox.showwarning("Missing input", "Select all four inputs before running.", parent=self)
+            return
+        self._reset_results()
+        self.busy = True
+        for btn in self.controls + [self.run_button]:
+            btn.configure(state="disabled")
+        self.progress.start(12)
+        self.status.set("Checking target and baseline…")
+
+        def worker():
+            try:
+                result = run_validation(target, baseline, self.scans, profile,
+                                        progress=lambda s: self.events.put(("progress", s)))
+                self.events.put(("result", result))
+            except Exception as exc:
+                self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+
+        Thread(target=worker, daemon=True).start()
+        self.after(100, self._poll)
+
+    def _poll(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "progress":
+                    self.status.set(value)
+                    continue
+                self.busy = False
+                self.progress.stop()
+                for btn in self.controls + [self.run_button]:
+                    btn.configure(state="normal")
+                if kind == "error":
+                    self.status.set("Validation stopped. No results exported.")
+                    messagebox.showerror("Reference target validation", value, parent=self)
+                    return
+                self.result = value
+                markers, avg, summary, p = value
+                for row in summary:
+                    self.tree.insert("", "end", values=(
+                        row["Image"], row["Level"], row["Calibration"], f"{row['Mean DeltaE00']:.4f}",
+                        f"{row['Maximum DeltaE00']:.4f}", f"{row['Count within threshold']}/{row['N']}"))
+                same = "same profile" if p["same_profile_as_baseline"] else "different profiles"
+                self.context.set(f"{p['target']} rev. {p['target_revision']} | {p['selected_profile']} | "
+                                 f"Baseline: {p['baseline_profile']} ({same}). Not CR30 accuracy.")
+                self.status.set(f"Completed: {len(markers)} marker measurements, {len(avg)} stamp averages. "
+                                "Review ΔE00 values and export if desired.")
+                self.save_button.configure(state="normal")
+                try:
+                    if self.prefs and self.prefs.get_remember_directories():
+                        self.prefs.set(self.PREF_KEY, {"target": self.target.get(),
+                                       "baseline": self.baseline.get(), "profile": self.profile.get()})
+                except Exception:
+                    pass  # Preference persistence must not invalidate analytical results.
+                return
+        except Empty:
+            if self.busy:
+                self.after(100, self._poll)
+
+    def export(self):
+        if self.busy or self.result is None:
+            return
+        parent = filedialog.askdirectory(parent=self, title="Choose report destination")
+        if not parent:
+            return
+        try:
+            out = write_validation_report(parent, self.result)
+        except Exception as exc:
+            messagebox.showerror("Report export failed", str(exc), parent=self)
+            return
+        messagebox.showinfo("Report exported", str(out), parent=self)
+
+    def close(self):
+        if self.busy:
+            messagebox.showinfo("Validation running", "Please wait for validation to finish.", parent=self)
+            return
+        self.destroy()
