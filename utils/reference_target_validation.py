@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 from datetime import datetime
+from itertools import combinations
 from pathlib import Path
 import shutil
 import tempfile
@@ -33,7 +34,7 @@ def _is_digest(value):
         c in "0123456789abcdef" for c in value)
 
 
-def load_reference(definition_path, baseline_path):
+def load_reference(definition_path, baseline_path, *, expected_hashes=None):
     definition_sha = sha256_file(definition_path)
     definition = load_target_definition(definition_path)
     _require(sha256_file(definition_path) == definition_sha, "Target changed during loading")
@@ -41,6 +42,8 @@ def load_reference(definition_path, baseline_path):
     baseline_sha = sha256_file(baseline_path)
     envelope = json.loads(Path(baseline_path).read_text(encoding="utf-8"))
     _require(sha256_file(baseline_path) == baseline_sha, "Baseline changed during loading")
+    if expected_hashes is not None:
+        _require((definition_sha, baseline_sha) == expected_hashes, "Bundled reference integrity failure")
     b = envelope["payload"]
     _require(envelope["payload_sha256"] == payload_digest(b), "Baseline checksum mismatch")
     _require(b["schema_version"] == 1 and b["kind"] == "V600 analytical master",
@@ -105,9 +108,9 @@ def compare_scan(rows, baseline_rows, level, threshold=STANDARD_THRESHOLD):
     return result, summary
 
 
-def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, progress=None):
+def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, progress=None, expected_hashes=None):
     """No master TIFF needed, no profile activation or database writes."""
-    definition, baseline, definition_sha, baseline_sha = load_reference(definition_path, baseline_path)
+    definition, baseline, definition_sha, baseline_sha = load_reference(definition_path, baseline_path, expected_hashes=expected_hashes)
     count = verify_master_geometry(definition)
     calibration, profile_sha = load_standard_profile(profile_path)
     _require(profile_sha == baseline["profile_sha256"] or
@@ -155,16 +158,90 @@ def run_validation(definition_path, baseline_path, scan_paths, profile_path, *, 
     return markers, averages, summary, provenance
 
 
+WITHIN_DE = ("DeltaE00_OFF_between_scans", "DeltaE00_ON_between_scans")
+
+
+def compare_within_device(rows, level):
+    """Compare every unordered scan pair at corresponding locations, with one profile.
+
+    This quantifies repeatability separately from agreement with the V600 baseline.
+    No scan is privileged as the reference, and no additional pixel loading occurs.
+    """
+    groups = {}
+    for r in rows:
+        scan = int(r["Scan"])
+        key = (r["Stamp"], r["Marker"])
+        group = groups.setdefault(scan, {})
+        _require(key not in group, "Duplicate within-device measurement")
+        group[key] = r
+    details, summary = [], []
+    for a, b in combinations(sorted(groups), 2):
+        left, right = groups[a], groups[b]
+        _require(bool(left) and left.keys() == right.keys(), "Unmatched within-device sampling regions")
+        pair_rows = []
+        for key, r1 in left.items():
+            r2 = right[key]
+            _require(r1["Profile SHA256"] == r2["Profile SHA256"], "Within-device profiles differ")
+            _require(r1["Source SHA256"] != r2["Source SHA256"], "Duplicate within-device acquisition")
+            row = {
+                "Scan A": a, "Scan B": b, "Image A": r1["Image"], "Image B": r2["Image"],
+                "Source A SHA256": r1["Source SHA256"], "Source B SHA256": r2["Source SHA256"],
+                "Profile SHA256": r1["Profile SHA256"], "Stamp": key[0], "Marker": key[1],
+                "Pixels A": r1["Pixels"], "Pixels B": r2["Pixels"],
+            }
+            for fields, dest in ((OFF, WITHIN_DE[0]), (ON, WITHIN_DE[1])):
+                row[dest] = _delta_e([r1[k] for k in fields], [r2[k] for k in fields])
+            pair_rows.append(row)
+        details.extend(pair_rows)
+        for mode, field in zip(("OFF", "ON"), WITHIN_DE):
+            values = np.asarray([r[field] for r in pair_rows])
+            summary.append({
+                "Scan A": a, "Scan B": b, "Image A": pair_rows[0]["Image A"],
+                "Image B": pair_rows[0]["Image B"], "Level": level, "Calibration": mode,
+                "N": len(values), "Mean DeltaE00": float(values.mean()),
+                "Median DeltaE00": float(np.median(values)), "Maximum DeltaE00": float(values.max()),
+                "Threshold DeltaE00": STANDARD_THRESHOLD,
+                "Count within threshold": int((values <= STANDARD_THRESHOLD).sum()),
+                "Percent within threshold": float((values <= STANDARD_THRESHOLD).mean() * 100),
+            })
+    return details, summary
+
+
+def run_bundled_validation(label, scan_paths, profile_path, *, progress=None):
+    from .reference_target_catalog import resolve_reference
+
+    target, baseline, expected = resolve_reference(label)
+    markers, averages, summary, provenance = run_validation(
+        target, baseline, scan_paths, profile_path, progress=progress, expected_hashes=expected)
+    if progress:
+        progress("Calculating within-device repeatability…")
+    marker_pairs, marker_summary = compare_within_device(markers, "Marker")
+    average_pairs, average_summary = compare_within_device(averages, "Stamp average")
+    provenance.update(
+        bundled_reference=label,
+        within_device_method="All unordered pairs of distinct scans, matching stamp and marker, "
+                             "same selected profile; DeltaE00 computed separately for OFF and ON.",
+        within_device_pair_count=len(provenance["images"]) * (len(provenance["images"]) - 1) // 2,
+        within_device_status="computed" if marker_pairs else "not available with a single scan",
+    )
+    return markers, averages, summary, provenance, marker_pairs, average_pairs, marker_summary + average_summary
+
+
 def write_validation_report(parent, result):
     """Publish a newly named report directory only when all files have been written."""
-    markers, averages, summary, provenance = result
+    markers, averages, summary, provenance = result[:4]
     parent = Path(parent)
     stem = "Reference_Target_Validation_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     target = parent / stem
     temp = Path(tempfile.mkdtemp(prefix=".reference_target_", dir=parent))
     try:
-        for filename, rows in (("Markers.csv", markers), ("Stamp_Averages.csv", averages),
-                               ("Summary.csv", summary)):
+        reports = [("Markers.csv", markers), ("Stamp_Averages.csv", averages),
+                   ("Summary.csv", summary)]
+        if len(result) == 7 and result[4]:
+            reports.extend((("Within_Device_Markers.csv", result[4]),
+                            ("Within_Device_Stamp_Averages.csv", result[5]),
+                            ("Within_Device_Summary.csv", result[6])))
+        for filename, rows in reports:
             _require(bool(rows), "Empty validation report")
             fields = list(dict.fromkeys(k for r in rows for k in r))
             with (temp / filename).open("w", newline="", encoding="utf-8") as stream:

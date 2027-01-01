@@ -1,0 +1,2 @@
+# These application resources are byte-fingerprinted. Preserve exact LF on all platforms.
+*.json text eol=lf

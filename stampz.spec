@@ -217,6 +217,15 @@ else:
     icon_path = None
     onefile = True
 
+# Reference targets are authoritative application resources, not user data.
+# The existing recursive resources collection includes both files.
+for required_reference in (
+    'resources/reference_targets/SEM001/v1/SEM001_Target_v1.json',
+    'resources/reference_targets/SEM001/v1/SEM001_Baseline_v1.json',
+):
+    if not os.path.isfile(required_reference):
+        raise RuntimeError('Required reference target resource missing: ' + required_reference)
+
 # Collect data files - only if they exist
 if os.path.exists('resources'):
     datas += [('resources', 'resources')]

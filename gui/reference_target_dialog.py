@@ -5,7 +5,8 @@ from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from utils.reference_target_validation import run_validation, write_validation_report
+from utils.reference_target_catalog import CATALOG
+from utils.reference_target_validation import run_bundled_validation, write_validation_report
 
 
 class ReferenceTargetDialog(tk.Toplevel):
@@ -33,23 +34,25 @@ class ReferenceTargetDialog(tk.Toplevel):
                     saved = {}
         except Exception:
             saved = {}
-        self.target = tk.StringVar(self, self._existing(saved.get("target")))
-        self.baseline = tk.StringVar(self, self._existing(saved.get("baseline")))
+        label = saved.get("target_label")
+        self.target = tk.StringVar(self, label if isinstance(label, str) and label in CATALOG else next(iter(CATALOG)))
         self.profile = tk.StringVar(self, self._existing(saved.get("profile")) or self._existing(active))
         self.scan_label = tk.StringVar(self, "No scans selected")
-        self.status = tk.StringVar(self, "Select a target, baseline, V600 standard profile and scan(s).")
+        self.status = tk.StringVar(self, "Select a reference target, V600 standard profile and scan(s).")
         self.context = tk.StringVar(self, "V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
         frame = ttk.Frame(self, padding=12)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
         frame.rowconfigure(7, weight=1)
         self.controls = []
+        ttk.Label(frame, text="Reference target").grid(row=0, column=0, sticky="w", pady=4)
+        self.target_selector = ttk.Combobox(frame, textvariable=self.target, values=tuple(CATALOG), state="readonly")
+        self.target_selector.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        self.target_selector.bind("<<ComboboxSelected>>", lambda event: self._reset_results())
         for i, (label, variable, command) in enumerate((
-            ("Target definition", self.target, self.choose_target),
-            ("Analytical baseline", self.baseline, self.choose_baseline),
             ("Standard calibration", self.profile, self.choose_profile),
             ("Repeat scan(s)", self.scan_label, self.choose_scans),
-        )):
+        ), start=1):
             ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", pady=4)
             ttk.Entry(frame, textvariable=variable, state="readonly").grid(
                 row=i, column=1, sticky="ew", padx=8)
@@ -67,27 +70,35 @@ class ReferenceTargetDialog(tk.Toplevel):
         ttk.Button(actions, text="Close", command=self.close).pack(side="right")
         self.progress = ttk.Progressbar(frame, mode="indeterminate")
         self.progress.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(0, 5))
-        table = ttk.Frame(frame)
-        table.grid(row=7, column=0, columnspan=3, sticky="nsew")
-        table.rowconfigure(0, weight=1)
-        table.columnconfigure(0, weight=1)
-        self.tree = ttk.Treeview(table, columns=("image", "level", "mode", "mean", "max", "within"),
-                                 show="headings", height=12)
-        for col, label, width in (
-            ("image", "Scan", 220), ("level", "Level", 100), ("mode", "Cal.", 48),
-            ("mean", "Mean ΔE00", 90), ("max", "Max ΔE00", 90), ("within", "≤ 1.15", 84),
-        ):
-            self.tree.heading(col, text=label)
-            self.tree.column(col, width=width, minwidth=width, stretch=col == "image")
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scroll.set)
-        horizontal = ttk.Scrollbar(table, orient="horizontal", command=self.tree.xview)
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.tree.configure(xscrollcommand=horizontal.set)
+        notebook = ttk.Notebook(frame)
+        notebook.grid(row=7, column=0, columnspan=3, sticky="nsew")
+        self.tree = self._make_table(notebook, "Against reference", "Scan")
+        self.within_tree = self._make_table(notebook, "Within-device repeatability", "Scan pair")
         ttk.Label(frame, textvariable=self.status, wraplength=650).grid(
             row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    @staticmethod
+    def _make_table(notebook, title, image_label):
+        table = ttk.Frame(notebook)
+        notebook.add(table, text=title)
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        tree = ttk.Treeview(table, columns=("image", "level", "mode", "mean", "max", "within"),
+                                 show="headings", height=12)
+        for col, label, width in (
+            ("image", image_label, 220), ("level", "Level", 100), ("mode", "Cal.", 48),
+            ("mean", "Mean ΔE00", 90), ("max", "Max ΔE00", 90), ("within", "≤ 1.15", 84),
+        ):
+            tree.heading(col, text=label)
+            tree.column(col, width=width, minwidth=width, stretch=col == "image")
+        tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(table, orient="vertical", command=tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scroll.set)
+        horizontal = ttk.Scrollbar(table, orient="horizontal", command=tree.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        tree.configure(xscrollcommand=horizontal.set)
+        return tree
 
     @staticmethod
     def _existing(value):
@@ -100,27 +111,11 @@ class ReferenceTargetDialog(tk.Toplevel):
 
     def _reset_results(self):
         self.result = None
-        self.tree.delete(*self.tree.get_children())
+        for tree in (self.tree, self.within_tree):
+            tree.delete(*tree.get_children())
         self.save_button.configure(state="disabled")
         self.status.set("Ready to validate when all inputs are selected.")
         self.context.set("V600 / VueScan linear RGB16 only. Comparison to a V600 reference, not CR30.")
-
-    def choose_target(self):
-        path = self._choose_json("Select reference target definition", self.target.get())
-        if path:
-            self.target.set(path)
-            self.baseline.set("")
-            # The matching baseline is still checksum-verified when running.
-            candidate = Path(path).with_name(Path(path).name.replace("_Target_", "_Baseline_"))
-            if candidate != Path(path) and candidate.is_file():
-                self.baseline.set(str(candidate))
-            self._reset_results()
-
-    def choose_baseline(self):
-        path = self._choose_json("Select analytical baseline", self.baseline.get() or self.target.get())
-        if path:
-            self.baseline.set(path)
-            self._reset_results()
 
     def choose_profile(self):
         path = self._choose_json("Select V600 standard calibration profile", self.profile.get())
@@ -129,8 +124,9 @@ class ReferenceTargetDialog(tk.Toplevel):
             self._reset_results()
 
     def choose_scans(self):
-        initial = str(Path(self.scans[0]).parent) if self.scans else (
-            str(Path(self.target.get()).parent) if self.target.get() else str(Path.home()))
+        initial = str(Path(self.scans[0]).parent) if self.scans else str(Path.home())
+        if not self.scans and self.prefs:
+            initial = self.prefs.get_last_open_directory() or initial
         paths = filedialog.askopenfilenames(parent=self, title="Select original RGB16 repeat scan(s)",
                                            initialdir=initial, filetypes=[("TIFF files", ("*.tif", "*.tiff"))])
         if paths:
@@ -141,20 +137,22 @@ class ReferenceTargetDialog(tk.Toplevel):
     def run(self):
         if self.busy:
             return
-        target, baseline, profile = self.target.get(), self.baseline.get(), self.profile.get()
-        if not all((target, baseline, profile, self.scans)):
-            messagebox.showwarning("Missing input", "Select all four inputs before running.", parent=self)
+        target, profile = self.target.get(), self.profile.get()
+        scans = self.scans
+        if not all((target, profile, scans)):
+            messagebox.showwarning("Missing input", "Select a target, profile and at least one scan.", parent=self)
             return
         self._reset_results()
         self.busy = True
         for btn in self.controls + [self.run_button]:
             btn.configure(state="disabled")
+        self.target_selector.configure(state="disabled")
         self.progress.start(12)
         self.status.set("Checking target and baseline…")
 
         def worker():
             try:
-                result = run_validation(target, baseline, self.scans, profile,
+                result = run_bundled_validation(target, scans, profile,
                                         progress=lambda s: self.events.put(("progress", s)))
                 self.events.put(("result", result))
             except Exception as exc:
@@ -172,6 +170,7 @@ class ReferenceTargetDialog(tk.Toplevel):
                     continue
                 self.busy = False
                 self.progress.stop()
+                self.target_selector.configure(state="readonly")
                 for btn in self.controls + [self.run_button]:
                     btn.configure(state="normal")
                 if kind == "error":
@@ -179,21 +178,27 @@ class ReferenceTargetDialog(tk.Toplevel):
                     messagebox.showerror("Reference target validation", value, parent=self)
                     return
                 self.result = value
-                markers, avg, summary, p = value
+                markers, avg, summary, p, marker_pairs, average_pairs, within_summary = value
                 for row in summary:
                     self.tree.insert("", "end", values=(
                         row["Image"], row["Level"], row["Calibration"], f"{row['Mean DeltaE00']:.4f}",
+                        f"{row['Maximum DeltaE00']:.4f}", f"{row['Count within threshold']}/{row['N']}"))
+                for row in within_summary:
+                    pair = f"{row['Image A']} ↔ {row['Image B']}"
+                    self.within_tree.insert("", "end", values=(
+                        pair, row["Level"], row["Calibration"], f"{row['Mean DeltaE00']:.4f}",
                         f"{row['Maximum DeltaE00']:.4f}", f"{row['Count within threshold']}/{row['N']}"))
                 same = "same profile" if p["same_profile_as_baseline"] else "different profiles"
                 self.context.set(f"{p['target']} rev. {p['target_revision']} | {p['selected_profile']} | "
                                  f"Baseline: {p['baseline_profile']} ({same}). Not CR30 accuracy.")
                 self.status.set(f"Completed: {len(markers)} marker measurements, {len(avg)} stamp averages. "
-                                "Review ΔE00 values and export if desired.")
+                                f"{p['within_device_pair_count']} scan pairs. " +
+                                ("Review both tabs and export if desired." if marker_pairs else
+                                 "Within-device repeatability requires two or more scans."))
                 self.save_button.configure(state="normal")
                 try:
                     if self.prefs and self.prefs.get_remember_directories():
-                        self.prefs.set(self.PREF_KEY, {"target": self.target.get(),
-                                       "baseline": self.baseline.get(), "profile": self.profile.get()})
+                        self.prefs.set(self.PREF_KEY, {"target_label": self.target.get(), "profile": self.profile.get()})
                 except Exception:
                     pass  # Preference persistence must not invalidate analytical results.
                 return
